@@ -155,6 +155,7 @@ const mediaModels = new Map<
   ["gemini-3.1-flash-image", { name: "Nano Banana 2", purpose: "image", route: "gemini" }],
   ["gemini-3-pro-image", { name: "Nano Banana Pro", purpose: "image", route: "gemini" }],
   ["gemini-3.1-flash-lite-image", { name: "Nano Banana 2 Lite", purpose: "image", route: "gemini" }],
+  ["gemini-nano-banana-3", { name: "Nano Banana 3", purpose: "image", route: "gemini" }],
   ["imagen-3.0-generate-002", { name: "Imagen 3", purpose: "image", disabledReason: imagenRetirement }],
   [
     "imagen-3.0-fast-generate-001",
@@ -206,6 +207,10 @@ export function mediaControls(id: string) {
     aspect_ratio = [...commonRatios, "4:5", "5:4", "21:9"];
     if (metadataId === "gemini-3.1-flash-image") {
       resolution = ["512", "1K", "2K", "4K"];
+      aspect_ratio.push("1:4", "4:1", "1:8", "8:1");
+    } else if (metadataId === "gemini-nano-banana-3") {
+      // 8K output (about 67 MP) exceeds the 32 MiB image response limit.
+      resolution = ["1K", "2K", "4K"];
       aspect_ratio.push("1:4", "4:1", "1:8", "8:1");
     } else if (metadataId === "gemini-3-pro-image") resolution = ["1K", "2K", "4K"];
     else if (metadataId === "gemini-3.1-flash-lite-image") resolution = ["1K"];

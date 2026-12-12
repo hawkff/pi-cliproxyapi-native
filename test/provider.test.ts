@@ -290,7 +290,7 @@ test("Copilot-owned IDs use Copilot metadata, and other owners keep native metad
   const sources = builtinCatalog();
   const data = [
     { id: "claude-sonnet-5.5", owned_by: "copilot" },
-    { id: "kimi-k3", owned_by: "copilot" },
+    { id: "mai-code-2", owned_by: "copilot" },
     { id: "gpt-6.2-sol", owned_by: "copilot" },
     { id: "gemini-4-argon", owned_by: "antigravity" },
     { id: "antigravity/gemini-4-argon", owned_by: "antigravity" },
