@@ -521,6 +521,7 @@ const googleIds = [
   "gemini-3.1-flash-image",
   "gemini-3-pro-image",
   "gemini-3.1-flash-lite-image",
+  "gemini-nano-banana-3",
 ];
 const retiredIds = [
   "imagen-3.0-generate-002",
@@ -1491,6 +1492,11 @@ test("media discovery reports model-specific output controls and preserves quali
   assert.deepEqual(controls("gemini-3.1-flash-image").resolution, ["512", "1K", "2K", "4K"]);
   assert.deepEqual(controls("gemini-3.1-flash-lite-image").resolution, ["1K"]);
   assert.ok(controls("gemini-3.1-flash-image").aspect_ratio.includes("8:1"));
+  assert.deepEqual(controls("gemini-nano-banana-3").resolution, ["1K", "2K", "4K"]);
+  assert.deepEqual(
+    controls("gemini-nano-banana-3").aspect_ratio,
+    controls("gemini-3.1-flash-image").aspect_ratio,
+  );
   assert.ok(!controls("gemini-3.1-flash-lite-image").aspect_ratio.includes("8:1"));
   for (const id of googleIds) {
     assert.deepEqual(controls(`vertex/${id}`), controls(id));

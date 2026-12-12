@@ -2,6 +2,11 @@
 
 For releases before 0.3.6, see the [GitHub releases](https://github.com/hawkff/pi-cliproxyapi-native/releases).
 
+## [0.3.16] - 2026-12-12
+
+- Google's `gemini-nano-banana-3` registers as the Nano Banana 3 image model, with its `vertex/` and `antigravity/` routes. CLIProxyAPI 8.1.21 added the ID, and discovery skipped it. It takes Nano Banana 2's aspect ratios, including `1:8` and `8:1`, at `1K`, `2K`, and `4K`. The extension leaves out `8K`: its 67-megapixel images exceed the 32 MiB image response limit.
+- The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.23. Pi 1.10.0 bundles metadata for `gpt-6.3-astra`, so CLIProxyAPI's Codex and `api/` routes for it register without an alias.
+
 ## [0.3.15] - 2026-12-10
 
 - The extension targets Pi 1.9.0 and CLIProxyAPI 8.1.20. The code is unchanged, so Pi 1.7.0 and later keep working.
