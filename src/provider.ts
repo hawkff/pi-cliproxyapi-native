@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import {
+  applyGrammarCapabilities,
   type CpaApi,
   endpoint,
   fetchCatalog,
@@ -155,7 +156,7 @@ function route(
       // A resumed selection must not send the current key to an old endpoint.
       const model = { ...selected, baseUrl: endpoint(config.baseUrl, selected.api) };
       const { metadataId, prefix, backend, authType } = modelRoute(model.id);
-      const google = prefix && model.api === "google-generative-ai";
+      const google = (prefix || backend) && model.api === "google-generative-ai";
       const managementKey =
         options?.env?.CLIPROXYAPI_MANAGEMENT_KEY ?? process.env.CLIPROXYAPI_MANAGEMENT_KEY ?? "";
       const liveClaude =
@@ -322,7 +323,7 @@ export function createCliproxyProvider(
   let skipped: string[] = [];
   const standardAuth = envApiKeyAuth("CLIProxyAPI API key", ["CLIPROXYAPI_API_KEY"]);
   const scope = createHash("sha256")
-    .update(JSON.stringify([7, { baseUrl: config.baseUrl, aliases: config.aliases }]))
+    .update(JSON.stringify([8, { baseUrl: config.baseUrl, aliases: config.aliases }]))
     .digest("hex");
   const provider = createProvider<CpaApi>({
     id: PROVIDER_ID,
@@ -353,6 +354,7 @@ export function createCliproxyProvider(
       }
       const payload = await fetchCatalog(config, context.credential.key, context.signal);
       const chat = mapCatalog(payload, config, metadata());
+      await applyGrammarCapabilities(chat.models, config, context.credential.key, context.signal);
       skipped = chat.skipped;
       return [...chat.models, ...mapImageModels(payload, config)];
     },

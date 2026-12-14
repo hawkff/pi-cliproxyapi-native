@@ -26,7 +26,14 @@ import {
 import { DefaultResourceLoader, ModelRuntime, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import extension from "../extensions/index.ts";
-import { IMAGE_API, mapCatalog, modelRoute, parseCatalog, routedName } from "../src/catalog.ts";
+import {
+  IMAGE_API,
+  mapCatalog,
+  mapImageModels,
+  modelRoute,
+  parseCatalog,
+  routedName,
+} from "../src/catalog.ts";
 import { claudeQuotaState, fetchClaudeQuota, waitForClaudeQuota } from "../src/claude-quota.ts";
 import { isRecord, normalizeBaseUrl, PROVIDER_ID, parseConfig } from "../src/config.ts";
 import {
@@ -291,14 +298,27 @@ test("Copilot-owned IDs use Copilot metadata, and other owners keep native metad
   const data = [
     { id: "claude-sonnet-5.5", owned_by: "copilot" },
     { id: "mai-code-2", owned_by: "copilot" },
+    { id: "copilot/mai-code-2", owned_by: "copilot" },
+    { id: "oauth/copilot/claude-sonnet-5.5", owned_by: "copilot" },
+    { id: "copilot/gpt-6.2-sol", owned_by: "copilot" },
     { id: "gpt-6.2-sol", owned_by: "copilot" },
     { id: "gemini-4-argon", owned_by: "antigravity" },
     { id: "antigravity/gemini-4-argon", owned_by: "antigravity" },
     { id: "claude-opus-5.5", owned_by: "antigravity" },
+    { id: "copilot/claude-opus-5.5", owned_by: "custom" },
+    { id: "copilot/custom/mai-code-2", owned_by: "copilot" },
   ];
   const mapped = mapCatalog({ data }, parseConfig({}), sources);
-  assert.deepEqual(mapped.skipped, ["claude-opus-5.5"]);
-  assert.equal(mapped.models.length, 5);
+  assert.deepEqual(
+    mapped.skipped,
+    data.slice(-3).map(({ id }) => id),
+  );
+  assert.deepEqual(
+    mapped.models.map(({ id }) => id),
+    data.slice(0, -3).map(({ id }) => id),
+  );
+  assert.match(mapped.models[2].name, / · Copilot$/);
+  assert.match(mapped.models[3].name, / · Copilot · OAuth$/);
   for (const model of mapped.models) {
     const owner = data.find(({ id }) => id === model.id)?.owned_by;
     const reference = sources.find(
@@ -327,6 +347,24 @@ test("Copilot-owned IDs use Copilot metadata, and other owners keep native metad
     sources,
   ).models[0];
   assert.deepEqual(aliased.promptCache, native.promptCache);
+});
+
+test("Copilot aliases stay separate from bare names and media routes", () => {
+  const aliases = {
+    team: "google/gemini-fixture",
+    "copilot/team": "anthropic/claude-fixture",
+    "oauth/copilot/override": "openai/gpt-fixture",
+    "copilot/override": "google/gemini-fixture",
+  };
+  const ids = ["copilot/team", "oauth/copilot/team", "oauth/copilot/override"];
+  const data = ids.map((id) => ({ id, owned_by: "copilot" }));
+  const mapped = mapCatalog({ data }, parseConfig({ aliases }), known);
+  assert.deepEqual(
+    mapped.models.map((model) => model.api),
+    ["anthropic-messages", "anthropic-messages", "openai-responses"],
+  );
+  const media = { data: [{ id: "copilot/gpt-image-2" }, { id: "oauth/copilot/gemini-3-pro-image" }] };
+  assert.deepEqual(mapImageModels(media, parseConfig({})), []);
 });
 
 test("Claude routes keep message threads off and report one-hour caches except on API keys", () => {
@@ -1521,10 +1559,15 @@ test("one malformed account does not hide usable quota in the rest of the pool",
   assert.equal(seen.calls, 2);
 });
 
-test("API-key routes return billing and rate errors without OAuth lookup or route fallback", async (t) => {
-  for (const status of [400, 429]) {
-    await t.test(String(status), async (t) => {
-      const id = `api/${known[0].id}`;
+test("API-key and Copilot routes return errors without Claude OAuth lookup or route fallback", async (t) => {
+  for (const [prefix, status] of [
+    ["api", 400],
+    ["api", 429],
+    ["copilot", 429],
+    ["oauth/copilot", 429],
+  ] as const) {
+    await t.test(`${prefix} ${status}`, async (t) => {
+      const id = `${prefix}/${known[0].id}`;
       const requests: string[] = [];
       const baseUrl = await server(t, (req, res) => {
         requests.push(new URL(req.url ?? "", "http://localhost").pathname);
@@ -1548,7 +1591,8 @@ test("API-key routes return billing and rate errors without OAuth lookup or rout
       });
       const config = parseConfig({ baseUrl });
       const provider = createCliproxyProvider(config, known, () => assert.fail("Must not wait on OAuth"));
-      const model = mapCatalog({ data: [{ id }] }, config, known).models[0];
+      const owner = prefix === "api" ? "claude" : "copilot";
+      const model = mapCatalog({ data: [{ id, owned_by: owner }] }, config, known).models[0];
       assert.ok(model);
       const result = await provider
         .streamSimple(
@@ -2454,8 +2498,8 @@ test("previous-policy caches cannot restore GPT-image chat aliases", async (t) =
 test("catalogs saved under an older metadata policy cannot be restored offline", async (t) => {
   t.mock.method(globalThis, "fetch", () => assert.fail("Offline restoration must not contact the proxy"));
   const config = parseConfig({});
-  // 6 restored Copilot-owned IDs with native limits; 5 restored five-minute Claude refreshes.
-  for (const version of [5, 6, 7]) {
+  // 7 inferred grammar support without checking the proxy's route capabilities.
+  for (const version of [5, 6, 7, 8]) {
     const provider = createCliproxyProvider(config, known);
     await provider.refreshModels({
       allowNetwork: false,
@@ -2474,7 +2518,7 @@ test("catalogs saved under an older metadata policy cannot be restored offline",
       },
     });
     // The current policy restores the same entry, so only the version blocks the older cache.
-    assert.equal(provider.getModels().length, version === 7 ? 1 : 0);
+    assert.equal(provider.getModels().length, version === 8 ? 1 : 0);
   }
 });
 
@@ -2925,6 +2969,63 @@ test("OpenAI routes keep Pi's Responses capabilities, and only API keys keep mid
   const grok = sources.find((model) => model.provider === "xai");
   assert.ok(grok);
   assert.ok(compatFlags(compat(`api/${grok.id}`, "xai")).every((value) => value === false));
+});
+
+test("refresh honors exact Pi grammar vetoes without replacing the discovery catalog", async (t) => {
+  const {
+    sources,
+    references: [reference],
+  } = openAIReferences();
+  const ids = [reference.id, `api/${reference.id}`, `oauth/${reference.id}`];
+  const data = ids.map((id) => ({ id, owned_by: "openai" }));
+  const requests: string[] = [];
+  let status = 200;
+  const baseUrl = await server(t, (req, res) => {
+    requests.push(req.url ?? "");
+    assert.equal(req.headers.authorization, `Bearer ${key}`);
+    if (req.url === "/gateway/v1/models") return void res.end(JSON.stringify({ data }));
+    assert.equal(req.url, "/gateway/v1/models?client_version=pi");
+    res.writeHead(status).end(
+      JSON.stringify({
+        models: [
+          { slug: ids[1], supports_openai_grammar_tools: true },
+          { slug: ids[0], supports_openai_grammar_tools: false, apply_patch_tool_type: "freeform" },
+          { slug: ids[2], supports_openai_grammar_tools: "false" },
+          { slug: "unlisted", supports_openai_grammar_tools: true },
+          null,
+        ],
+      }),
+    );
+  });
+  const provider = createCliproxyProvider(parseConfig({ baseUrl: `${baseUrl}/gateway` }), sources);
+  const refresh = async () => {
+    await provider.refreshModels({
+      allowNetwork: true,
+      force: true,
+      signal: AbortSignal.timeout(5000),
+      credential: { type: "api_key", key },
+      async publish(publication) {
+        publication.update?.();
+        return true;
+      },
+    });
+    return provider.getModels();
+  };
+  const models = await refresh();
+  assert.deepEqual(requests, ["/gateway/v1/models", "/gateway/v1/models?client_version=pi"]);
+  assert.deepEqual(
+    models.map((model) => model.id),
+    ids,
+  );
+  assert.deepEqual(models[0].compat, {
+    ...reference.compat,
+    supportsMidConvoEffort: false,
+    supportsOpenAIGrammarTools: false,
+  });
+  assert.deepEqual(models[1].compat, reference.compat);
+  assert.deepEqual(models[2].compat, { ...reference.compat, supportsMidConvoEffort: false });
+  status = 404;
+  assert.deepEqual((await refresh())[0].compat, { ...reference.compat, supportsMidConvoEffort: false });
 });
 
 function toolSummary(tools: unknown) {
