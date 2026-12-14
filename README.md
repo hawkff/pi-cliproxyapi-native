@@ -32,15 +32,26 @@ Chat uses Pi's native API adapters and model metadata, with availability from yo
 
 ## Install
 
-The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.23, and runs on Pi 1.7.0 or newer with Node.js 22.19 or newer. Run CLIProxyAPI with your upstream accounts configured before connecting Pi. The extension uses Pi's host-provided packages, adds no runtime dependencies, and needs no compilation.
+The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.27. It runs on Pi 1.7.0 or
+newer with Node.js 22.19 or newer. Configure your upstream accounts and start
+CLIProxyAPI before connecting Pi. The extension uses Pi's packages and needs
+no compilation.
 
 If you installed `pi-cliproxy-native`, remove it before installing the renamed package. Both register the same `cliproxyapi` provider.
 
 ```sh
-pi install npm:pi-cliproxyapi-native@0.3.16
+pi install npm:pi-cliproxyapi-native@0.3.17
 ```
 
-For Git installation, use `pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.16`. For a local checkout, use `pi install /path/to/pi-cliproxyapi-native`. After an update, Pi shows the new [changelog](CHANGELOG.md) entries under "Extension Updates" on its next launch.
+To install from Git, run:
+
+```sh
+pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.17
+```
+
+For a local checkout, use `pi install /path/to/pi-cliproxyapi-native`. After an
+update, Pi shows new [changelog](CHANGELOG.md) entries under "Extension Updates"
+on its next launch.
 
 The default proxy address is `http://localhost:8317`. For another address, set the [connection](#connection) before logging in. Restart Pi, then run:
 
@@ -248,13 +259,19 @@ The media tools do not retry generation. Cancellation or timeout can leave work 
 
 ## Chat models
 
-The extension discovers available IDs through `/v1/models` and matches them against Pi's Anthropic, OpenAI, OpenAI Codex, Google, and xAI metadata for limits, prices, inputs, and thinking capabilities. xAI Grok models use Pi's native Responses adapter through the proxy.
+The extension matches IDs from `/v1/models` against Pi's Anthropic, OpenAI,
+OpenAI Codex, Google, xAI, and GitHub Copilot metadata for limits, prices,
+inputs, and thinking capabilities. xAI Grok models use Pi's native Responses
+adapter through the proxy.
 
 During a session, the extension also reads the provider catalogs that Pi refreshes from its catalog service. Pi downloads a provider's catalog only while that provider has credentials in Pi. Models newer than Pi's bundled data can then register; for models Pi already bundles, the bundled metadata wins.
 
 ### Refresh
 
-Run `/cliproxyapi-refresh` to update the chat and image catalogs. It reports both counts and lists up to 20 advertised IDs that it could not register because Pi has no metadata for them or the match is ambiguous.
+Run `/cliproxyapi-refresh` to update the chat and image catalogs. It reports
+both counts and lists up to 20 IDs with missing or ambiguous Pi metadata.
+After upgrading to 0.3.17, refresh once online before using offline mode.
+The extension ignores catalogs saved under the previous routing rules.
 
 ### Wait for quota reset
 
@@ -278,7 +295,10 @@ Invalid management credentials, rejected account access, invalid usage data, or 
 
 Live quota lookup requires CLIProxyAPI's `/v8/management` API and does not fall back to legacy `/v0/management` routes. Management requests stay on the configured proxy and reject redirects. Account access tokens stay in CLIProxyAPI. The extension reads account metadata and proxies usage GETs; it does not reset quotas, change credentials, or clear proxy cooldowns. Management keys grant broader access than chat keys, so keep them private. Live lookup supports up to 100 active Claude subscription accounts.
 
-Explicit `api/` routes skip live Claude subscription lookup, even with a management key. `oauth/` routes keep the lookup for matching OAuth accounts. Retries keep the selected route's full model ID.
+Explicit `api/` routes and the `copilot/` and `oauth/copilot/` namespaces skip
+live Claude subscription lookup, even with a management key. Other `oauth/`
+routes keep the lookup for matching OAuth accounts. Retries keep the selected
+route's full ID.
 
 Other chat routes retain the response-based fallback: `Retry-After` on HTTP 429 or a recognized quota HTTP 403, or `reset_seconds` in a `model_cooldown` error. Google's native adapter exposes only the structured error body. Those waits share the same seven-day deadline but cannot inspect live weekly usage. Image and video generation still do not retry.
 
@@ -314,9 +334,24 @@ Authentication failures, exhausted quotas, and inputs that exceed the model's co
 
 ### Aliases and model limits
 
-The chat catalog skips unknown IDs rather than guessing their capabilities. Discovery also skips IDs it cannot send or display safely: empty IDs, IDs over 256 characters, and IDs with spaces or non-ASCII characters. A catalog with no usable ID fails as invalid and leaves the current model list in place. Recognized catalog owners resolve duplicate metadata IDs; ambiguous cross-family matches stay out. For example, CLIProxyAPI 8.1.23 lists `gpt-6-chat-thinking` and `gemini-omni-1.2-flash`, which have no metadata in Pi 1.10.0, so `/cliproxyapi-refresh` reports them as not registered until you add an alias. Pi 1.10.0 includes `claude-fable-5-2`, which registers without one.
+The chat catalog skips unknown IDs rather than guessing their capabilities.
+Discovery skips empty IDs, IDs over 256 characters, and IDs with spaces or
+non-ASCII characters. A catalog with no usable ID fails as invalid and leaves
+the current list in place. Recognized owners resolve duplicate metadata IDs.
+Ambiguous cross-family matches stay out.
 
-CLIProxyAPI's GitHub Copilot provider lists its models with the owner `copilot`. Those entries use Pi's `github-copilot` metadata, which carries Copilot's IDs, such as `claude-sonnet-5.5` and `mai-code-2`, and Copilot's context and output limits. A Copilot ID without Copilot metadata in Pi falls back to the native family's entry. Other owners never use Copilot metadata, so an Antigravity `gemini-4-argon` keeps Google's limits.
+For example, CLIProxyAPI 8.1.27 lists `gpt-6-chat-thinking` and
+`gemini-omni-1.2-flash`. Pi 1.10.0 has no metadata for either, so
+`/cliproxyapi-refresh` reports them as unregistered until you add an alias.
+Pi 1.10.0 includes `claude-fable-5-2`, which registers without one.
+
+For GitHub Copilot chat, select the full advertised ID, such as
+`copilot/mai-code-2` or `oauth/copilot/claude-sonnet-5.5`. For entries owned by
+`copilot`, the extension looks up the bare ID in Pi's `github-copilot` catalog
+and sends the full ID to the proxy. Older proxies that list bare IDs still
+work. If Pi lacks Copilot metadata for an ID, the extension looks for a native
+match. Other owners never use Copilot metadata, so an Antigravity
+`gemini-4-argon` keeps Google's limits.
 
 To describe a proxy alias, add a canonical metadata reference to `~/.pi/agent/pi-cliproxyapi.json`:
 
@@ -330,7 +365,12 @@ To describe a proxy alias, add a canonical metadata reference to `~/.pi/agent/pi
 
 Replace `<canonical-model-id>` with an ID from Pi's Anthropic catalog. References can also use `openai/`, `openai-codex/`, `google/`, or `xai/`. Aliases select metadata; requests retain the original proxy ID.
 
-The recognized prefixes are `vertex/`, `antigravity/`, `api/`, and `oauth/`. Each can reuse its unprefixed ID's alias if that reference resolves to one metadata entry. An alias for the full prefixed ID takes precedence. Other prefixes need an explicit chat alias. Arbitrary aliases may lack ID-specific adapter behavior; canonical Gemini IDs and the recognized prefixes retain native thinking and tool-turn handling.
+The route prefixes `vertex/`, `antigravity/`, `api/`, and `oauth/` can reuse
+the unprefixed ID's alias. For example, `oauth/copilot/team` can reuse an
+alias for `copilot/team`, not one for `team`. An alias for the full ID takes
+precedence. Custom prefixes need an explicit chat alias. Arbitrary aliases
+may lack ID-specific adapter behavior. Canonical Gemini IDs and the recognized
+route prefixes retain native thinking and tool-turn handling.
 
 For Antigravity IDs `claude-opus-5-5-high` and `claude-sonnet-5-5-high`, the extension falls back to `anthropic/claude-opus-5-5` and `anthropic/claude-sonnet-5-5` metadata. This applies to bare IDs and the recognized route prefixes. Explicit aliases take precedence, followed by exact native metadata. The fallback requires the corresponding canonical entry in Pi and names the model like a configured alias, for example `claude-opus-5-5-high (Claude Opus 5.5)`; requests keep the advertised `-high` ID.
 
@@ -402,7 +442,18 @@ Claude uses the legacy fine-grained tool-streaming header in place of eager tool
 
 The extension doesn't ask Claude for server-side refusal fallbacks. CLIProxyAPI 8.0.66 and newer inject them only when `upstream.claude.server-side-fallback` is on, and the setting is off by default. Older versions inject them into Claude Opus 5.5 and Fable 5.1 requests on OAuth accounts. Keep the setting off and keep `fallbacks` out of the proxy's payload rules, because Pi stops with an error when a fallback model takes over after the answer has started.
 
-GPT models keep Pi's OpenAI Responses capabilities when the proxy lists them as owned by OpenAI. These capabilities are strict tools, grammar tools such as codemode, tool declarations added mid-conversation, tool search, and instructions placed mid-conversation. Each passed live checks through CLIProxyAPI 8.0.48 with an OpenAI API key and with a ChatGPT subscription. OpenAI-compatible providers and other model families keep these capabilities off.
+GPT models on OpenAI and Codex routes keep Pi's Responses capabilities:
+strict tools, grammar tools such as codemode, tool search, and instructions
+or tools added mid-conversation. OpenAI-compatible providers and other model
+families keep these capabilities off.
+
+If Pi would send native grammar tools, chat discovery also requests
+`/v1/models?client_version=pi`. Since CLIProxyAPI 8.1.26, the proxy can report
+`supports_openai_grammar_tools: false` for a specific route. Pi then sends
+those tools as functions on that route. Support for `apply_patch` alone
+doesn't imply grammar support. If the flag is missing or the extra lookup
+fails, Pi keeps the previous route rules. The lookup has a three-second
+timeout and a 4 MiB limit.
 
 On `api/` routes, Pi can send thinking effort as a `configuration_update` item. ChatGPT subscriptions ignore that item, so unprefixed and `oauth/` routes send the effort as a request field.
 
@@ -412,7 +463,18 @@ OpenAI images POST `model`, `prompt`, `n`, and supplied controls to `/v1/images/
 
 OpenAI image POSTs use a dedicated HTTP connection. It follows `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` from the environment, where Pi also places its `httpProxy` setting, on Node 22.21+ and 24.5+. Older Node versions connect directly. The connection disables socket timeouts so the ten-minute deadline controls the request, requests identity encoding, and rejects compressed responses.
 
-The OpenAI image implementation follows CLIProxyAPI v8.1.23's [image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/sdk/api/handlers/openai/openai_images_handlers.go) and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.23/internal/runtime/executor/codex_openai_images.go), plus the OpenAI [generation](https://developers.openai.com/api/reference/resources/images/methods/generate) and [editing](https://developers.openai.com/api/reference/resources/images/methods/edit) references. The xAI and Google routes follow v7.2.158's [video handler](https://github.com/router-for-me/CLIProxyAPI/blob/v7.2.158/sdk/api/handlers/openai/openai_videos_handlers.go), [Gemini handler](https://github.com/router-for-me/CLIProxyAPI/blob/v7.2.158/sdk/api/handlers/gemini/gemini_handlers.go), and [Vertex executor](https://github.com/router-for-me/CLIProxyAPI/blob/v7.2.158/internal/runtime/executor/gemini_vertex_executor.go). See [xAI's video documentation](https://docs.x.ai/developers/model-capabilities/video/generation) for duration and status semantics.
+The OpenAI image implementation follows CLIProxyAPI v8.1.27's
+[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/sdk/api/handlers/openai/openai_images_handlers.go)
+and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/internal/runtime/executor/codex_openai_images.go),
+plus the OpenAI
+[generation](https://developers.openai.com/api/reference/resources/images/methods/generate)
+and [editing](https://developers.openai.com/api/reference/resources/images/methods/edit)
+references. The xAI and Google routes follow v7.2.158's
+[video handler](https://github.com/router-for-me/CLIProxyAPI/blob/v7.2.158/sdk/api/handlers/openai/openai_videos_handlers.go),
+[Gemini handler](https://github.com/router-for-me/CLIProxyAPI/blob/v7.2.158/sdk/api/handlers/gemini/gemini_handlers.go),
+and [Vertex executor](https://github.com/router-for-me/CLIProxyAPI/blob/v7.2.158/internal/runtime/executor/gemini_vertex_executor.go).
+See [xAI's video documentation](https://docs.x.ai/developers/model-capabilities/video/generation)
+for duration and status semantics.
 
 ## License
 
