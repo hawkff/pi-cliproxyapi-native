@@ -2,6 +2,17 @@
 
 For releases before 0.3.6, see the [GitHub releases](https://github.com/hawkff/pi-cliproxyapi-native/releases).
 
+## [0.3.17] - 2026-12-14
+
+- Copilot chat models now appear under the IDs CLIProxyAPI advertises, such as
+  `copilot/mai-code-2` and `oauth/copilot/claude-sonnet-5.5`. Requests keep the
+  full ID. Older proxies that list bare Copilot IDs still work.
+- CLIProxyAPI 8.1.26 and later can report that a route lacks native OpenAI
+  grammar support. Pi then sends tools such as codemode as functions on that
+  route. Other routes keep their existing settings.
+- The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.27. Refresh the catalog
+  once online before using offline mode after this update.
+
 ## [0.3.16] - 2026-12-12
 
 - Google's `gemini-nano-banana-3` registers as the Nano Banana 3 image model, with its `vertex/` and `antigravity/` routes. CLIProxyAPI 8.1.21 added the ID, and discovery skipped it. It takes Nano Banana 2's aspect ratios, including `1:8` and `8:1`, at `1K`, `2K`, and `4K`. The extension leaves out `8K`: its 67-megapixel images exceed the 32 MiB image response limit.

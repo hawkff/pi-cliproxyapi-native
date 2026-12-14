@@ -1,11 +1,8 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, hasApi, type Model } from "@earendil-works/pi-ai";
 import { type Config, deadline, isModelId, isRecord, PROVIDER_ID, readJson, validateKey } from "./config.ts";
 
 export type CpaApi =
-  | "anthropic-messages"
-  | "openai-responses"
-  | "openai-completions"
-  | "google-generative-ai";
+  "anthropic-messages" | "openai-responses" | "openai-completions" | "google-generative-ai";
 
 function isCpaApi(api: string): api is CpaApi {
   return ["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(
@@ -44,12 +41,12 @@ export function parseCatalog(value: unknown) {
   return entries;
 }
 
-export async function fetchCatalog(config: Config, key: string, signal: AbortSignal) {
+export async function fetchCatalog(config: Config, key: string, signal: AbortSignal, client?: "pi") {
   validateKey(key);
   const boundedSignal = deadline(signal, 10000);
   let response: Response;
   try {
-    response = await fetch(`${config.baseUrl}/v1/models`, {
+    response = await fetch(`${config.baseUrl}/v1/models${client ? "?client_version=pi" : ""}`, {
       headers: { Authorization: `Bearer ${key}` },
       redirect: "error",
       signal: boundedSignal,
@@ -75,27 +72,67 @@ export async function fetchCatalog(config: Config, key: string, signal: AbortSig
   }
 }
 
+// The Pi catalog reports native grammar support per public route, but omits the owners used for discovery.
+export async function applyGrammarCapabilities(
+  models: Model<CpaApi>[],
+  config: Config,
+  key: string,
+  signal: AbortSignal,
+) {
+  const candidates = new Map(
+    models
+      .filter((model) => hasApi(model, "openai-responses") && model.compat?.supportsOpenAIGrammarTools)
+      .map((model) => [model.id, model]),
+  );
+  if (!candidates.size) return;
+  let catalog: unknown;
+  try {
+    catalog = await fetchCatalog(config, key, deadline(signal, 3000), "pi");
+  } catch {
+    // Older proxies may not serve the Pi catalog. Keep the existing route policy unless canceled.
+    signal.throwIfAborted();
+    return;
+  }
+  signal.throwIfAborted();
+  if (!isRecord(catalog) || !Array.isArray(catalog.models) || catalog.models.length > 10000) return;
+  for (const entry of catalog.models) {
+    if (!isRecord(entry) || !isModelId(entry.slug) || entry.supports_openai_grammar_tools !== false) continue;
+    const model = candidates.get(entry.slug);
+    if (model) model.compat = { ...model.compat, supportsOpenAIGrammarTools: false };
+  }
+}
+
 // Resolve metadata and capabilities without changing registry or request IDs.
 export function modelRoute(id: string) {
   const match = /^(vertex|antigravity|oauth|api)\/(.+)$/.exec(id);
   const prefix = match?.[1];
+  const route = match?.[2] ?? id;
+  const copilot = !prefix || prefix === "oauth" ? /^copilot\/([^/]+)$/.exec(route) : undefined;
   return {
-    metadataId: match?.[2] ?? id,
+    metadataId: copilot?.[1] ?? route,
     prefix,
-    backend: prefix === "vertex" ? "Vertex" : prefix === "antigravity" ? "Antigravity" : undefined,
+    backend: copilot
+      ? "Copilot"
+      : prefix === "vertex"
+        ? "Vertex"
+        : prefix === "antigravity"
+          ? "Antigravity"
+          : undefined,
     authType: prefix === "api" ? "api-key" : prefix === "oauth" ? "oauth" : undefined,
   };
 }
 
 // An alias for the full ID wins. A recognized route prefix can reuse its unprefixed ID's alias.
 export function configuredAlias(config: Config, id: string) {
-  const { metadataId, prefix } = modelRoute(id);
   if (Object.hasOwn(config.aliases, id)) return config.aliases[id];
-  return prefix && Object.hasOwn(config.aliases, metadataId) ? config.aliases[metadataId] : undefined;
+  const { prefix } = modelRoute(id);
+  const unprefixed = prefix && id.slice(prefix.length + 1);
+  return unprefixed && Object.hasOwn(config.aliases, unprefixed) ? config.aliases[unprefixed] : undefined;
 }
 
 export function backendLabel(id: string) {
   const { backend, authType } = modelRoute(id);
+  if (backend === "Copilot") return authType ? "Copilot · OAuth" : "Copilot";
   if (authType) return authType === "api-key" ? "API key" : "OAuth";
   return backend ?? (id.includes("/") ? "Unknown backend" : "Automatic (proxy routing)");
 }
@@ -174,6 +211,7 @@ const mediaModels = new Map<
 
 export function mediaCapability(id: string) {
   const { metadataId, backend, authType } = modelRoute(id);
+  if (backend === "Copilot") return undefined;
   const capability = mediaModels.get(metadataId);
   if (backend && (capability?.route === "xai" || capability?.route === "openai")) {
     return { ...capability, route: undefined, disabledReason: `Unsupported media execution on ${backend}.` };
@@ -332,12 +370,12 @@ export function mapCatalog(value: unknown, config: Config, known: readonly Model
   const byReference = Map.groupBy(known, (model) => `${model.provider}/${model.id}`);
   for (const entry of parseCatalog(value)) {
     if (entry.hidden || models.has(entry.id) || mediaPurpose(entry.id)) continue;
-    const { metadataId, prefix } = modelRoute(entry.id);
-    const routed = !entry.id.includes("/") || prefix;
+    const { metadataId, prefix, backend } = modelRoute(entry.id);
+    const preferred = entry.owner ? owners[entry.owner.toLowerCase()] : undefined;
+    const routed = backend === "Copilot" ? preferred === "github-copilot" : !entry.id.includes("/") || prefix;
     const alias =
       configuredAlias(config, entry.id) ??
       (routed && !byId.has(metadataId) ? metadataFallbacks.get(metadataId) : undefined);
-    const preferred = entry.owner ? owners[entry.owner.toLowerCase()] : undefined;
     const matches = (alias ? byReference.get(alias) : routed ? byId.get(metadataId) : undefined) ?? [];
     // Copilot metadata carries Copilot's own IDs and limits. It serves only Copilot-owned entries, so
     // IDs Copilot shares with a native family stay unambiguous for other owners, such as Antigravity.
