@@ -20,6 +20,7 @@ Chat uses Pi's native API adapters and model metadata, with availability from yo
 - [Chat models](#chat-models)
   - [Refresh](#refresh)
   - [Wait for quota reset](#wait-for-quota-reset)
+  - [HTTP 503 cooldowns](#http-503-cooldowns)
   - [Retry failed turns](#retry-failed-turns)
   - [Prompt cache refreshes](#prompt-cache-refreshes)
   - [Compaction](#compaction)
@@ -40,13 +41,13 @@ no compilation.
 If you installed `pi-cliproxy-native`, remove it before installing the renamed package. Both register the same `cliproxyapi` provider.
 
 ```sh
-pi install npm:pi-cliproxyapi-native@0.3.17
+pi install npm:pi-cliproxyapi-native@0.3.18
 ```
 
 To install from Git, run:
 
 ```sh
-pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.17
+pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.18
 ```
 
 For a local checkout, use `pi install /path/to/pi-cliproxyapi-native`. After an
@@ -270,7 +271,8 @@ During a session, the extension also reads the provider catalogs that Pi refresh
 
 Run `/cliproxyapi-refresh` to update the chat and image catalogs. It reports
 both counts and lists up to 20 IDs with missing or ambiguous Pi metadata.
-After upgrading to 0.3.17, refresh once online before using offline mode.
+If you upgrade from a version older than 0.3.17, refresh once online before
+using offline mode.
 The extension ignores catalogs saved under the previous routing rules.
 
 ### Wait for quota reset
@@ -300,7 +302,23 @@ live Claude subscription lookup, even with a management key. Other `oauth/`
 routes keep the lookup for matching OAuth accounts. Retries keep the selected
 route's full ID.
 
-Other chat routes retain the response-based fallback: `Retry-After` on HTTP 429 or a recognized quota HTTP 403, or `reset_seconds` in a `model_cooldown` error. Google's native adapter exposes only the structured error body. Those waits share the same seven-day deadline but cannot inspect live weekly usage. Image and video generation still do not retry.
+Other chat routes use `Retry-After` on HTTP 429 or a recognized quota HTTP 403,
+or `reset_seconds` in a `model_cooldown` error. Those waits share the same
+seven-day deadline but cannot inspect live weekly usage. Image and video
+generation still do not retry.
+
+### HTTP 503 cooldowns
+
+If CLIProxyAPI returns HTTP 503 with a future `Retry-After` time, the extension
+shows a countdown and retries the chat or compaction request once before Pi
+uses its own retries. The header can specify seconds or an HTTP date. Cancel
+the current request to stop the countdown.
+
+If `auth_unavailable` includes an upstream HTML error page but no `Retry-After`
+header, the extension uses CLIProxyAPI's default one-minute cooldown. Both
+waits include a one-second buffer. If the request fails again, Pi shows a
+short explanation instead of the HTML. The extension never replays a response
+that has started streaming.
 
 ### Retry failed turns
 
@@ -320,7 +338,7 @@ CLIProxyAPI keeps OAuth Claude caches for an hour. The extension reports a one-h
 
 CLIProxyAPI 8.1.15 added the `cloak.cache-ttl` setting, which can be set globally, per API key, or per credential. Leave it empty or at `1h` to keep the one-hour caches. With `5m`, OAuth Claude caches under Pi's default short retention expire after five minutes, but Pi still assumes an hour and won't refresh them before they expire. Set `promptCache.short` to 300 for those IDs through `modelOverrides`, so Pi refreshes them in time. Pi's long retention asks for one-hour caches explicitly, and the proxy keeps them.
 
-A refresh that hits a quota limit fails without waiting for the reset. Chat and compaction requests keep the quota waits described above.
+Background cache refreshes skip quota waits and HTTP 503 cooldowns.
 
 ### Compaction
 
