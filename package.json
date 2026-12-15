@@ -13,7 +13,15 @@
   "keywords": [
     "pi-package",
     "pi-extension",
-    "cliproxyapi"
+    "cliproxyapi",
+    "pi-coding-agent",
+    "openai",
+    "codex",
+    "gemini",
+    "copilot",
+    "image-generation",
+    "image-editing",
+    "video-generation"
   ],
   "repository": {
     "type": "git",
