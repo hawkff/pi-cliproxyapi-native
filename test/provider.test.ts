@@ -1057,6 +1057,26 @@ test("503 waits outside SDK retries and only publishes the recovered stream", {
   }
 });
 
+test("Retry-After: 0 leaves immediate retries to the adapter", { timeout: 5000 }, async (t) => {
+  let requests = 0;
+  const baseUrl = await server(t, (req, res) => {
+    req.resume();
+    if (++requests === 1) res.writeHead(503, { "retry-after": "0" }).end();
+    else respond(res, "openai-responses");
+  });
+  const config = parseConfig({ baseUrl });
+  const provider = createCliproxyProvider(config, known, () => assert.fail("Unexpected cooldown"));
+  const result = await provider
+    .streamSimple(
+      mapCatalog(catalog, config, known).models[1],
+      normalizeContext({ messages: [{ role: "user", content: "Return ok.", timestamp: 0 }] }),
+      { apiKey: key, maxRetries: 1 },
+    )
+    .result();
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  assert.equal(requests, 2);
+});
+
 test("a headerless gateway cooldown retries once and hides HTML on persistent failure", {
   timeout: 10000,
 }, async (t) => {

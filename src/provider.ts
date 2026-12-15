@@ -103,29 +103,34 @@ function isQuotaFailure(error: ReturnType<typeof quotaError>, status?: number) {
 function retryAfterAt(headers: Headers, now: number) {
   const value = headers.get("retry-after")?.trim();
   if (!value) return undefined;
+  const seconds = /^\d+$/.test(value);
+  if (!seconds && !/^[a-z]{3,9},? /i.test(value)) return undefined;
   const serverDate = Date.parse(headers.get("date") ?? "");
-  if (!/^\d+$/.test(value) && !/^[a-z]{3,9},? /i.test(value)) return undefined;
-  const delay = /^\d+$/.test(value)
+  const delay = seconds
     ? Number(value) * 1000
     : Date.parse(value) - (Number.isFinite(serverDate) ? serverDate : now);
   if (Number.isSafeInteger(delay) && delay > 0 && delay <= 7 * 86400000) return now + delay;
 }
 
-function serverFailure(response: Pick<Response, "status" | "headers">, message: string, model: string) {
+type ChatResponse = Pick<Response, "status" | "headers"> & { retryAt?: number };
+
+function serverFailure(response: ChatResponse, message: string, model: string) {
   const { status, headers } = response;
   const html = /<!doctype\s+html\b|<(?:html|head|body)\b/i.test(message);
   const unavailable = status === 503 && /\bauth_unavailable\b/.test(message);
   const summary = `CLIProxyAPI (HTTP ${status}): ${
     unavailable ? `No account is available for ${model}.` : "The upstream service is unavailable."
   }`;
-  let retryAt: number | undefined;
-  if (status === 503 && headers.get("x-should-retry") !== "false") {
-    const now = Date.now();
-    retryAt = retryAfterAt(headers, now);
-    // CLIProxyAPI cools a route for one minute after a gateway failure. Some proxies strip the hint.
-    if (!headers.has("retry-after") && unavailable && html && /last upstream error:/i.test(message))
-      retryAt = now + 60000;
-  }
+  let retryAt = response.retryAt;
+  // CLIProxyAPI cools a route for one minute after a gateway failure. Some proxies strip the hint.
+  if (
+    unavailable &&
+    html &&
+    /last upstream error:/i.test(message) &&
+    !headers.has("retry-after") &&
+    headers.get("x-should-retry") !== "false"
+  )
+    retryAt = Date.now() + 60000;
   return { html, summary, retryAt: retryAt === undefined ? undefined : retryAt + 1000 };
 }
 
@@ -222,20 +227,24 @@ function route(
         const result = await options?.onPayload?.(adapted, model);
         return result === undefined ? adapted : result;
       };
-      let response: Pick<Response, "status" | "headers"> | undefined;
-      const run = () => {
+      let response: ChatResponse | undefined;
+      const run = (retriedService: boolean) => {
         response = undefined;
         return stream(adapterModel, adapterContext, {
           ...options,
           fetch: async (input, init) => {
             response = undefined;
             const result = await (options?.fetch ?? globalThis.fetch)(input, init);
-            response = { status: result.status, headers: result.headers };
-            // Let the extension handle these waits outside the adapter's HTTP timeout and retry budget.
-            if (
-              (liveClaude && result.status === 429) ||
-              (result.status === 503 && result.headers.has("retry-after"))
-            ) {
+            const retryAt =
+              result.status === 503 &&
+              !retriedService &&
+              !warming &&
+              result.headers.get("x-should-retry") !== "false"
+                ? retryAfterAt(result.headers, Date.now())
+                : undefined;
+            response = { status: result.status, headers: result.headers, retryAt };
+            // Only suppress adapter retries when the extension takes over the wait.
+            if ((liveClaude && result.status === 429) || retryAt !== undefined) {
               const headers = new Headers(result.headers);
               headers.set("x-should-retry", "false");
               if (model.api === "google-generative-ai" && options?.maxRetries) {
@@ -268,7 +277,7 @@ function route(
           for (;;) {
             let started = false;
             let retry = false;
-            for await (const event of run()) {
+            for await (const event of run(retriedService)) {
               const service =
                 event.type === "error" && response && response.status >= 500
                   ? serverFailure(response, event.error.errorMessage ?? "", model.id)
