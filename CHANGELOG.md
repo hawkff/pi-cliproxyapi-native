@@ -2,6 +2,14 @@
 
 For releases before 0.3.6, see the [GitHub releases](https://github.com/hawkff/pi-cliproxyapi-native/releases).
 
+## [0.3.18] - 2026-12-15
+
+- When CLIProxyAPI returns HTTP 503 with `Retry-After`, chat and compaction
+  requests wait and retry once before Pi spends a retry. The countdown stops
+  when you cancel. If the proxy reports `auth_unavailable` with an upstream
+  HTML error page but no retry time, the extension waits one minute.
+- Gateway errors now show a short explanation instead of the HTML page.
+
 ## [0.3.17] - 2026-12-14
 
 - Copilot chat models now appear under the IDs CLIProxyAPI advertises, such as

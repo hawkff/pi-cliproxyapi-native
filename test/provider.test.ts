@@ -1003,6 +1003,93 @@ test("native chat adapters wait for quota reset before retrying the same request
   }
 });
 
+const gatewayError = {
+  error: {
+    code: "internal_server_error",
+    message: "auth_unavailable: no auth available (last upstream error: <!DOCTYPE html>\n<html>private...)",
+  },
+};
+
+test("503 waits outside SDK retries and only publishes the recovered stream", {
+  timeout: 10000,
+}, async (t) => {
+  for (const index of [1, 4, 0, 3]) {
+    await t.test(known[index].api, async (t) => {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2030-01-01T00:00:00Z") });
+      const waiting = Promise.withResolvers<void>();
+      const updates: (number | undefined)[] = [];
+      let requests = 0;
+      const baseUrl = await server(t, (req, res) => {
+        req.resume();
+        if (++requests === 1) {
+          res
+            .writeHead(503, {
+              "content-type": "application/json",
+              date: "Thu, 01 Jan 2026 00:00:00 GMT",
+              "retry-after": "Thu, 01 Jan 2026 00:01:10 GMT",
+            })
+            .end(JSON.stringify(gatewayError));
+        } else respond(res, known[index].api, known[index].id);
+      });
+      const config = parseConfig({ baseUrl });
+      const provider = createCliproxyProvider(config, known, (_id, seconds) => {
+        updates.push(seconds);
+        if (seconds !== undefined) waiting.resolve();
+      });
+      const stream = provider.streamSimple(
+        mapCatalog(catalog, config, known).models[index],
+        normalizeContext({ messages: [{ role: "user", content: "Return ok.", timestamp: 0 }] }),
+        { apiKey: key, maxRetries: 2, timeoutMs: 500, maxRetryDelayMs: 1000 },
+      );
+      await waiting.promise;
+      assert.deepEqual(updates, [71]);
+      t.mock.timers.tick(70999);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(requests, 1);
+      t.mock.timers.tick(1);
+      const events = [];
+      for await (const event of stream) events.push(event.type);
+      assert.equal((await stream.result()).stopReason, "stop");
+      assert.ok(!events.includes("error"));
+      assert.equal(requests, 2);
+      assert.equal(updates.at(-1), undefined);
+    });
+  }
+});
+
+test("a headerless gateway cooldown retries once and hides HTML on persistent failure", {
+  timeout: 10000,
+}, async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2030-01-01T00:00:00Z") });
+  const waiting = Promise.withResolvers<number>();
+  let requests = 0;
+  const config = parseConfig({});
+  const provider = createCliproxyProvider(config, known, (_id, seconds) => {
+    if (seconds !== undefined) waiting.resolve(seconds);
+  });
+  const result = provider
+    .stream(
+      mapCatalog(catalog, config, known).models[1],
+      normalizeContext({ messages: [{ role: "user", content: "Return ok.", timestamp: 0 }] }),
+      {
+        apiKey: key,
+        maxRetries: 0,
+        fetch: async () => {
+          requests++;
+          return Response.json(gatewayError, { status: 503 });
+        },
+      },
+    )
+    .result();
+  assert.equal(await waiting.promise, 61);
+  t.mock.timers.tick(61000);
+  const failure = await result;
+  assert.equal(requests, 2);
+  assert.equal(failure.stopReason, "error");
+  assert.match(failure.errorMessage ?? "", /503.*No account.*gpt-fixture/);
+  assert.doesNotMatch(failure.errorMessage ?? "", /html|private/i);
+});
+
 test("quota waiting is cancellable and ordinary failures keep native error behavior", {
   timeout: 10000,
 }, async (t) => {
@@ -1026,6 +1113,15 @@ test("quota waiting is cancellable and ordinary failures keep native error behav
       waits: false,
     },
     { status: 429, headers: {}, body: { error: { type: "rate_limit_error" } }, waits: false },
+    { status: 503, headers: {}, body: { error: { message: "server_busy" } }, waits: false },
+    { status: 503, headers: { "retry-after": "invalid" }, body: gatewayError, waits: false },
+    { status: 503, headers: { "retry-after": "604801" }, body: gatewayError, waits: false },
+    {
+      status: 503,
+      headers: { "retry-after": "30", "x-should-retry": "false" },
+      body: gatewayError,
+      waits: false,
+    },
     {
       status: 500,
       headers: { "retry-after": "3180" },
@@ -1704,12 +1800,15 @@ test("live quota lookups slow to every ten minutes while the reset is far away",
   await stopped;
 });
 
-test("a quota wait shows a countdown in the session and clears it when the wait ends", {
+test("quota and service waits show distinct countdowns and clear on cancellation", {
   timeout: 10000,
 }, async (t) => {
+  let code = 429;
   const baseUrl = await server(t, (req, res) => {
     req.resume();
-    res.writeHead(429, { "retry-after": "3180" }).end();
+    res
+      .writeHead(code, { "retry-after": "3180", "content-type": "application/json" })
+      .end(code === 503 ? JSON.stringify(gatewayError) : "");
   });
   const directory = await mkdtemp(join(tmpdir(), "pi-cliproxyapi-quota-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -1735,7 +1834,7 @@ test("a quota wait shows a countdown in the session and clears it when the wait 
   await loader.reload();
   const loaded = loader.getExtensions();
   assert.deepEqual(loaded.errors, []);
-  const waiting = Promise.withResolvers<void>();
+  let waiting = Promise.withResolvers<void>();
   const status: unknown[][] = [];
   const notices: string[] = [];
   const ctx = {
@@ -1752,22 +1851,29 @@ test("a quota wait shows a countdown in the session and clears it when the wait 
     await handler({ type: "session_start" }, ctx);
   // A frozen clock keeps the countdown at the full delay.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2030-01-01T00:00:00Z") });
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const result = loaded.runtime.pendingNativeProviderRegistrations[0].provider
-    .streamSimple(
-      mapCatalog(catalog, parseConfig({ baseUrl }), known).models[1],
-      normalizeContext({ messages: [{ role: "user", content: "Return ok.", timestamp: 0 }] }),
-      { apiKey: key, maxRetries: 0, signal: controller.signal },
-    )
-    .result();
-  await waiting.promise;
-  assert.deepEqual(status, [["cliproxyapi-quota", "CLIProxyAPI quota: retry in 0h 53m 1s"]]);
-  assert.equal(notices.length, 1);
-  assert.match(notices[0], /^CLIProxyAPI quota limit\. Retrying at .+\. Cancel the current request to stop/);
-  controller.abort();
-  assert.equal((await result).stopReason, "aborted");
-  assert.deepEqual(status.at(-1), ["cliproxyapi-quota", undefined]);
+  for (code of [429, 503]) {
+    waiting = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const result = loaded.runtime.pendingNativeProviderRegistrations[0].provider
+      .streamSimple(
+        mapCatalog(catalog, parseConfig({ baseUrl }), known).models[1],
+        normalizeContext({ messages: [{ role: "user", content: "Return ok.", timestamp: 0 }] }),
+        { apiKey: key, maxRetries: 0, signal: controller.signal },
+      )
+      .result();
+    await waiting.promise;
+    const label = code === 429 ? "quota" : "HTTP 503";
+    assert.deepEqual(status.at(-1), ["cliproxyapi-quota", `CLIProxyAPI ${label}: retry in 0h 53m 1s`]);
+    assert.equal(notices.length, 1);
+    const notice = notices.pop() ?? "";
+    assert.match(notice, code === 429 ? /^CLIProxyAPI quota limit\./ : /503.*No account.*gpt-fixture/);
+    assert.match(notice, /Retrying at .+\. Cancel the current request to stop/);
+    assert.doesNotMatch(notice, /html|private/i);
+    controller.abort();
+    assert.equal((await result).stopReason, "aborted");
+    assert.deepEqual(status.at(-1), ["cliproxyapi-quota", undefined]);
+  }
 });
 
 test("repeated header cooldowns cannot extend the original weekly waiting deadline", {

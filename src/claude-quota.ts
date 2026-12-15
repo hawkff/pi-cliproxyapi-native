@@ -2,7 +2,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { configuredAlias, modelRoute } from "./catalog.ts";
 import { type Config, deadline, isRecord, readJson } from "./config.ts";
 
-export type QuotaWaitHandler = (id: symbol, remainingSeconds: number | undefined) => void;
+export type RetryWaitHandler = (
+  id: symbol,
+  remainingSeconds: number | undefined,
+  serviceError?: string,
+) => void;
 
 const WEEK_MS = 7 * 86400000;
 
@@ -228,7 +232,7 @@ export async function waitForClaudeQuota(
   modelId: string,
   deadline: number,
   signal?: AbortSignal,
-  onWait?: QuotaWaitHandler,
+  onWait?: RetryWaitHandler,
   remainingInsufficient = false,
 ) {
   const id = Symbol();
