@@ -28,7 +28,7 @@ import {
   mapImageModels,
   modelRoute,
 } from "./catalog.ts";
-import { type QuotaWaitHandler, waitForClaudeQuota } from "./claude-quota.ts";
+import { type RetryWaitHandler, waitForClaudeQuota } from "./claude-quota.ts";
 import { withCompactionRecovery } from "./compaction.ts";
 import { type Config, isRecord, PROVIDER_ID, validateKey } from "./config.ts";
 import { generateNativeImages } from "./media.ts";
@@ -100,6 +100,40 @@ function isQuotaFailure(error: ReturnType<typeof quotaError>, status?: number) {
   return status === undefined ? code === "model_cooldown" : status === 429 || (status === 403 && quota);
 }
 
+function retryAfterAt(headers: Headers, now: number) {
+  const value = headers.get("retry-after")?.trim();
+  if (!value) return undefined;
+  const seconds = /^\d+$/.test(value);
+  if (!seconds && !/^[a-z]{3,9},? /i.test(value)) return undefined;
+  const serverDate = Date.parse(headers.get("date") ?? "");
+  const delay = seconds
+    ? Number(value) * 1000
+    : Date.parse(value) - (Number.isFinite(serverDate) ? serverDate : now);
+  if (Number.isSafeInteger(delay) && delay > 0 && delay <= 7 * 86400000) return now + delay;
+}
+
+type ChatResponse = Pick<Response, "status" | "headers"> & { retryAt?: number };
+
+function serverFailure(response: ChatResponse, message: string, model: string) {
+  const { status, headers } = response;
+  const html = /<!doctype\s+html\b|<(?:html|head|body)\b/i.test(message);
+  const unavailable = status === 503 && /\bauth_unavailable\b/.test(message);
+  const summary = `CLIProxyAPI (HTTP ${status}): ${
+    unavailable ? `No account is available for ${model}.` : "The upstream service is unavailable."
+  }`;
+  let retryAt = response.retryAt;
+  // CLIProxyAPI cools a route for one minute after a gateway failure. Some proxies strip the hint.
+  if (
+    unavailable &&
+    html &&
+    /last upstream error:/i.test(message) &&
+    !headers.has("retry-after") &&
+    headers.get("x-should-retry") !== "false"
+  )
+    retryAt = Date.now() + 60000;
+  return { html, summary, retryAt: retryAt === undefined ? undefined : retryAt + 1000 };
+}
+
 export function quotaRetryAt(
   message: string | undefined,
   response?: Pick<Response, "status" | "headers">,
@@ -108,15 +142,8 @@ export function quotaRetryAt(
   const error = quotaError(message);
   if (!isQuotaFailure(error, response?.status)) return undefined;
   const resets: number[] = [];
-  const retryAfter = response?.headers.get("retry-after")?.trim();
-  if (retryAfter) {
-    const serverDate = Date.parse(response?.headers.get("date") ?? "");
-    resets.push(
-      /^\d+$/.test(retryAfter)
-        ? now + Number(retryAfter) * 1000
-        : now + Date.parse(retryAfter) - (Number.isFinite(serverDate) ? serverDate : now),
-    );
-  }
+  const retryAfter = response && retryAfterAt(response.headers, now);
+  if (retryAfter !== undefined) resets.push(retryAfter);
   const code = error?.code ?? error?.type;
   if (
     typeof code === "string" &&
@@ -130,12 +157,17 @@ export function quotaRetryAt(
   return valid.length ? Math.max(...valid) + 1000 : undefined;
 }
 
-async function waitForQuota(resetAt: number, signal?: AbortSignal, onWait?: QuotaWaitHandler) {
+async function waitForRetry(
+  resetAt: number,
+  signal?: AbortSignal,
+  onWait?: RetryWaitHandler,
+  serviceError?: string,
+) {
   const id = Symbol();
   try {
     for (let remaining = resetAt - Date.now(); remaining > 0; remaining = resetAt - Date.now()) {
       signal?.throwIfAborted();
-      onWait?.(id, Math.ceil(remaining / 1000));
+      onWait?.(id, Math.ceil(remaining / 1000), serviceError);
       await sleep(Math.min(remaining, 1000), undefined, { signal });
     }
     signal?.throwIfAborted();
@@ -148,7 +180,7 @@ function route(
   streams: ProviderStreams,
   config: Config,
   compactionSignals: WeakSet<AbortSignal>,
-  onWait?: QuotaWaitHandler,
+  onWait?: RetryWaitHandler,
 ): ProviderStreams {
   const wrap =
     (stream: ProviderStreams["streamSimple"]): ProviderStreams["streamSimple"] =>
@@ -195,31 +227,42 @@ function route(
         const result = await options?.onPayload?.(adapted, model);
         return result === undefined ? adapted : result;
       };
-      let response: Pick<Response, "status" | "headers"> | undefined;
-      const run = () => {
+      let response: ChatResponse | undefined;
+      const run = (retriedService: boolean) => {
         response = undefined;
         return stream(adapterModel, adapterContext, {
           ...options,
-          // Google rejects custom fetch; its structured cooldown body remains available on errors.
-          fetch:
-            model.api === "google-generative-ai"
-              ? options?.fetch
-              : async (input, init) => {
-                  response = undefined;
-                  const result = await (options?.fetch ?? globalThis.fetch)(input, init);
-                  response = { status: result.status, headers: result.headers };
-                  if (liveClaude && result.status === 429) {
-                    // Inspect the first quota rejection without disabling transient-error retries.
-                    const headers = new Headers(result.headers);
-                    headers.set("x-should-retry", "false");
-                    return new Response(result.body, {
-                      status: result.status,
-                      statusText: result.statusText,
-                      headers,
-                    });
-                  }
-                  return result;
-                },
+          fetch: async (input, init) => {
+            response = undefined;
+            const result = await (options?.fetch ?? globalThis.fetch)(input, init);
+            const retryAt =
+              result.status === 503 &&
+              !retriedService &&
+              !warming &&
+              result.headers.get("x-should-retry") !== "false"
+                ? retryAfterAt(result.headers, Date.now())
+                : undefined;
+            response = { status: result.status, headers: result.headers, retryAt };
+            // Only suppress adapter retries when the extension takes over the wait.
+            if ((liveClaude && result.status === 429) || retryAt !== undefined) {
+              const headers = new Headers(result.headers);
+              headers.set("x-should-retry", "false");
+              if (model.api === "google-generative-ai" && options?.maxRetries) {
+                // Google's SDK drops error headers, so pass them straight to Pi's retry handler.
+                void result.body?.cancel().catch(() => {});
+                throw Object.assign(new Error("CLIProxyAPI (HTTP 503): Service unavailable."), {
+                  status: result.status,
+                  headers,
+                });
+              }
+              return new Response(result.body, {
+                status: result.status,
+                statusText: result.statusText,
+                headers,
+              });
+            }
+            return result;
+          },
           onPayload,
           onResponse: options?.onResponse ? (response) => options.onResponse?.(response, model) : undefined,
           onProviderStreamEvent: options?.onProviderStreamEvent
@@ -229,13 +272,19 @@ function route(
       };
       return lazyStream(model, async () => ({
         async *[Symbol.asyncIterator]() {
-          let quotaDeadline: number | undefined;
+          let waitDeadline: number | undefined;
+          let retriedService = false;
           for (;;) {
             let started = false;
             let retry = false;
-            for await (const event of run()) {
+            for await (const event of run(retriedService)) {
+              const service =
+                event.type === "error" && response && response.status >= 500
+                  ? serverFailure(response, event.error.errorMessage ?? "", model.id)
+                  : undefined;
               if (event.type === "error" && event.reason === "error" && !started && !warming) {
-                const resetAt = quotaRetryAt(event.error.errorMessage, response);
+                const resetAt =
+                  (!retriedService && service?.retryAt) || quotaRetryAt(event.error.errorMessage, response);
                 const failure = quotaError(event.error.errorMessage);
                 const upstream =
                   failure?.provider ??
@@ -247,16 +296,15 @@ function route(
                   (upstream === undefined || upstream === "claude") &&
                   isQuotaFailure(failure, response?.status);
                 if ((checkClaude || resetAt) && !options?.signal?.aborted) {
-                  quotaDeadline ??= Date.now() + 7 * 86400000 + 1000;
+                  waitDeadline ??= Date.now() + 7 * 86400000 + 1000;
                   try {
-                    // Keep quota waits outside HTTP timeouts and within one fixed weekly deadline.
                     let waited = false;
                     if (checkClaude) {
                       waited = await waitForClaudeQuota(
                         config,
                         managementKey,
                         model.id,
-                        quotaDeadline,
+                        waitDeadline,
                         options?.signal,
                         onWait,
                         typeof failure?.message === "string" &&
@@ -268,12 +316,13 @@ function route(
                         yield event;
                         return;
                       }
-                      if (resetAt > quotaDeadline)
-                        throw new Error("The seven-day quota waiting deadline was reached.");
-                      await waitForQuota(resetAt, options?.signal, onWait);
+                      if (resetAt > waitDeadline)
+                        throw new Error("The seven-day waiting deadline was reached.");
+                      await waitForRetry(resetAt, options?.signal, onWait, service?.summary);
+                      if (service) retriedService = true;
                     }
-                    if (Date.now() >= quotaDeadline)
-                      throw new Error("The seven-day quota waiting deadline was reached.");
+                    if (Date.now() >= waitDeadline)
+                      throw new Error("The seven-day waiting deadline was reached.");
                   } catch (error) {
                     const reason = options?.signal?.aborted ? ("aborted" as const) : ("error" as const);
                     yield {
@@ -285,8 +334,8 @@ function route(
                         stopReason: reason,
                         errorMessage:
                           reason === "aborted"
-                            ? "Request was aborted during the quota wait."
-                            : `CLIProxyAPI quota wait stopped. ${error instanceof Error ? error.message : "Live quota could not be verified."}`,
+                            ? "Request was aborted while waiting to retry."
+                            : `CLIProxyAPI ${service ? "service" : "quota"} wait stopped. ${error instanceof Error ? error.message : "Could not verify the retry time."}`,
                       },
                     };
                     return;
@@ -296,7 +345,9 @@ function route(
                 }
               }
               started = true;
-              if (!google) yield event;
+              if (event.type === "error" && service?.html)
+                yield { ...event, error: { ...event.error, model: model.id, errorMessage: service.summary } };
+              else if (!google) yield event;
               else if (event.type === "done")
                 yield { ...event, message: { ...event.message, model: model.id } };
               else if (event.type === "error") yield { ...event, error: { ...event.error, model: model.id } };
@@ -316,7 +367,7 @@ function route(
 export function createCliproxyProvider(
   config: Config,
   known: readonly Model<Api>[] | (() => readonly Model<Api>[]) = builtinCatalog,
-  onQuotaWait?: QuotaWaitHandler,
+  onWait?: RetryWaitHandler,
   compactionSignals = new WeakSet<AbortSignal>(),
 ) {
   const metadata = typeof known === "function" ? known : () => known;
@@ -364,10 +415,10 @@ export function createCliproxyProvider(
       },
     },
     api: {
-      "anthropic-messages": route(anthropicMessagesApi(), config, compactionSignals, onQuotaWait),
-      "openai-responses": route(openAIResponsesApi(), config, compactionSignals, onQuotaWait),
-      "openai-completions": route(openAICompletionsApi(), config, compactionSignals, onQuotaWait),
-      "google-generative-ai": route(googleGenerativeAIApi(), config, compactionSignals, onQuotaWait),
+      "anthropic-messages": route(anthropicMessagesApi(), config, compactionSignals, onWait),
+      "openai-responses": route(openAIResponsesApi(), config, compactionSignals, onWait),
+      "openai-completions": route(openAICompletionsApi(), config, compactionSignals, onWait),
+      "google-generative-ai": route(googleGenerativeAIApi(), config, compactionSignals, onWait),
     },
   });
   const refresh = provider.refreshModels;

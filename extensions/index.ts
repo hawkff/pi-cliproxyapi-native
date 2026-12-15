@@ -28,7 +28,7 @@ export default async function (pi: ExtensionAPI) {
     compactionSignals.add(event.signal);
   });
   let context: ExtensionContext | undefined;
-  const waits = new Map<symbol, number>();
+  const waits = new Map<symbol, { seconds: number; label: string }>();
   pi.on("session_start", (_event, ctx) => {
     context = ctx;
   });
@@ -41,22 +41,24 @@ export default async function (pi: ExtensionAPI) {
     config,
     // Session context exposes Pi's refreshed catalogs, including models newer than its bundled data.
     () => metadataCatalog(context && ((id) => context?.modelRegistry.getProvider(id)?.getModels())),
-    (id, seconds) => {
+    (id, seconds, serviceError) => {
       if (!context) return;
       if (seconds === undefined) waits.delete(id);
       else {
         if (!waits.has(id)) {
-          const message = `CLIProxyAPI quota limit. Retrying at ${new Date(Date.now() + seconds * 1000).toLocaleString()}. Cancel the current request to stop waiting.`;
+          const reason = serviceError ?? "CLIProxyAPI quota limit.";
+          const message = `${reason} Retrying at ${new Date(Date.now() + seconds * 1000).toLocaleString()}. Cancel the current request to stop waiting.`;
           if (context.mode === "print" || context.mode === "json") process.stderr.write(`${message}\n`);
           else context.ui.notify(message, "warning");
         }
-        waits.set(id, seconds);
+        waits.set(id, { seconds, label: serviceError ? "HTTP 503" : "quota" });
       }
-      const remaining = Math.min(...waits.values());
+      const [next] = [...waits.values()].sort((a, b) => a.seconds - b.seconds);
+      const remaining = next?.seconds ?? 0;
       context.ui.setStatus(
         "cliproxyapi-quota",
-        waits.size
-          ? `CLIProxyAPI quota: retry in ${Math.floor(remaining / 3600)}h ${Math.floor(remaining / 60) % 60}m ${remaining % 60}s`
+        next
+          ? `CLIProxyAPI ${next.label}: retry in ${Math.floor(remaining / 3600)}h ${Math.floor(remaining / 60) % 60}m ${remaining % 60}s`
           : undefined,
       );
     },
