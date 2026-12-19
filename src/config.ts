@@ -68,10 +68,19 @@ export function parseConfig(value: unknown, baseUrlOverride?: string) {
   const quota = value.quota === undefined ? {} : value.quota;
   if (
     !isRecord(quota) ||
-    Object.keys(quota).some((key) => key !== "waitForWeeklyReset") ||
+    Object.keys(quota).some((key) => key !== "waitForWeeklyReset" && key !== "cooldownStatusCode") ||
     (quota.waitForWeeklyReset !== undefined && typeof quota.waitForWeeklyReset !== "boolean")
   ) {
-    throw new Error("CLIProxyAPI quota accepts only a boolean waitForWeeklyReset.");
+    throw new Error("CLIProxyAPI quota accepts only waitForWeeklyReset (boolean) and cooldownStatusCode.");
+  }
+  const cooldownStatusCode = quota.cooldownStatusCode === undefined ? 529 : quota.cooldownStatusCode;
+  if (
+    typeof cooldownStatusCode !== "number" ||
+    !Number.isInteger(cooldownStatusCode) ||
+    cooldownStatusCode < 400 ||
+    cooldownStatusCode > 599
+  ) {
+    throw new Error("CLIProxyAPI quota.cooldownStatusCode must be an integer from 400 to 599.");
   }
   const rawAliases = value.aliases === undefined ? {} : value.aliases;
   if (!isRecord(rawAliases)) throw new Error("CLIProxyAPI aliases must be an object.");
@@ -97,7 +106,7 @@ export function parseConfig(value: unknown, baseUrlOverride?: string) {
   return {
     baseUrl: normalizeBaseUrl(baseUrlOverride ?? value.baseUrl ?? DEFAULT_BASE_URL),
     aliases,
-    quota: { waitForWeeklyReset: quota.waitForWeeklyReset ?? false },
+    quota: { waitForWeeklyReset: quota.waitForWeeklyReset ?? false, cooldownStatusCode },
   };
 }
 

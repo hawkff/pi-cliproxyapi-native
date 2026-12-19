@@ -2,6 +2,17 @@
 
 For releases before 0.3.6, see the [GitHub releases](https://github.com/hawkff/pi-cliproxyapi-native/releases).
 
+## [0.3.19] - 2026-12-19
+
+- Chat and compaction now wait for `Retry-After` on HTTP 529. If your proxy uses
+  a different cooldown code, set `quota.cooldownStatusCode` to match it.
+  HTTP 429 and 503 still work as before.
+- Pi sends mid-conversation thinking effort updates on `api/` routes only when
+  the proxy confirms support. Otherwise Pi sets the effort on the request.
+  Refresh the catalog online once before using offline mode.
+- Live Claude quota requests use Claude Code 2.1.351, the default in
+  CLIProxyAPI 8.1.31.
+
 ## [0.3.18] - 2026-12-15
 
 - When CLIProxyAPI returns HTTP 503 with `Retry-After`, chat and compaction
