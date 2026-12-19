@@ -300,6 +300,7 @@ function route(
                   (isQuotaFailure(failure, response?.status) ||
                     // Claude rewrites the error type for custom cooldowns but keeps this retry hint.
                     (response?.retryAt !== undefined &&
+                      response.status === config.quota.cooldownStatusCode &&
                       typeof failure?.message === "string" &&
                       /\(retry after (?:\d+h)?(?:\d+m)?\d+s\)$/.test(failure.message)));
                 if ((checkClaude || resetAt) && !options?.signal?.aborted) {
@@ -318,7 +319,8 @@ function route(
                           /would exceed your account's rate limit/i.test(failure.message),
                       );
                     }
-                    if (!waited) {
+                    // Live quota may recover before the proxy reopens the route.
+                    if (!waited || service?.retryAt !== undefined) {
                       if (!resetAt) {
                         yield event;
                         return;

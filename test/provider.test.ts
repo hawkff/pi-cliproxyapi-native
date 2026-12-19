@@ -1424,6 +1424,51 @@ test("Claude waits on the first rejection and refreshes live reset changes witho
   assert.equal(updates.at(-1), undefined);
 });
 
+for (const status of [503, 529]) {
+  test(`Claude respects HTTP ${status} Retry-After even when quota recovers sooner`, {
+    timeout: 5000,
+  }, async (t) => {
+    const now = Date.parse("2030-01-01T00:00:00Z");
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+    let requests = 0;
+    const baseUrl = await server(t, (req, res) => {
+      req.resume();
+      if (++requests > 1) return respond(res, "anthropic-messages");
+      res.writeHead(status, { "content-type": "application/json", "retry-after": "120" }).end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "overloaded_error", message: "Rate limit reached. (retry after 2m0s)" },
+        }),
+      );
+    });
+    const seen = mockClaudeManagement(t, baseUrl, () => claudeUsage(now + 10000, seen.calls === 1 ? 100 : 0));
+    const quota = Promise.withResolvers<number>();
+    const cooldown = Promise.withResolvers<number>();
+    const config = parseConfig({ baseUrl });
+    const provider = createCliproxyProvider(config, known, (_id, seconds, service) => {
+      if (seconds !== undefined) (service ? cooldown : quota).resolve(seconds);
+    });
+    const result = provider
+      .streamSimple(
+        mapCatalog(catalog, config, known).models[0],
+        normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] }),
+        { apiKey: key, maxRetries: 0, env: { CLIPROXYAPI_MANAGEMENT_KEY: "fixture-management-key" } },
+      )
+      .result();
+    if (status === 529) {
+      assert.equal(await quota.promise, 11);
+      t.mock.timers.tick(11000);
+    }
+    const remaining = await cooldown.promise;
+    assert.equal(remaining, status === 529 ? 110 : 121);
+    assert.equal(seen.calls, status === 529 ? 2 : 0);
+    assert.equal(requests, 1);
+    t.mock.timers.tick(remaining * 1000);
+    assert.equal((await result).stopReason, "stop");
+    assert.equal(requests, 2);
+  });
+}
+
 test("Claude keeps configured SDK retries for non-quota failures", async (t) => {
   let requests = 0;
   const baseUrl = await server(t, (req, res) => {
@@ -3139,6 +3184,7 @@ test("refresh honors exact grammar and effort restrictions without replacing the
   const data = ids.map((id) => ({ id, owned_by: "openai" }));
   const requests: string[] = [];
   let status = 200;
+  let effort: boolean | undefined = false;
   const baseUrl = await server(t, (req, res) => {
     requests.push(req.url ?? "");
     assert.equal(req.headers.authorization, `Bearer ${key}`);
@@ -3147,7 +3193,7 @@ test("refresh honors exact grammar and effort restrictions without replacing the
     res.writeHead(status).end(
       JSON.stringify({
         models: [
-          { slug: ids[1], supports_openai_grammar_tools: true, supports_reasoning_effort_updates: false },
+          { slug: ids[1], supports_openai_grammar_tools: true, supports_reasoning_effort_updates: effort },
           { slug: ids[0], supports_openai_grammar_tools: false, apply_patch_tool_type: "freeform" },
           { slug: ids[2], supports_openai_grammar_tools: "false", supports_reasoning_effort_updates: true },
           { slug: "unlisted", supports_openai_grammar_tools: true },
@@ -3183,10 +3229,14 @@ test("refresh honors exact grammar and effort restrictions without replacing the
   });
   assert.deepEqual(models[1].compat, { ...reference.compat, supportsMidConvoEffort: false });
   assert.deepEqual(models[2].compat, { ...reference.compat, supportsMidConvoEffort: false });
+  effort = true;
+  assert.deepEqual((await refresh())[1].compat, reference.compat);
+  effort = undefined;
+  assert.deepEqual((await refresh())[1].compat, { ...reference.compat, supportsMidConvoEffort: false });
   status = 404;
   const fallback = await refresh();
   assert.deepEqual(fallback[0].compat, { ...reference.compat, supportsMidConvoEffort: false });
-  assert.deepEqual(fallback[1].compat, reference.compat);
+  assert.deepEqual(fallback[1].compat, { ...reference.compat, supportsMidConvoEffort: false });
 });
 
 function toolSummary(tools: unknown) {

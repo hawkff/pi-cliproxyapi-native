@@ -92,18 +92,25 @@ export async function applyResponsesCapabilities(
   try {
     catalog = await fetchCatalog(config, key, deadline(signal, 3000), "pi");
   } catch {
-    // Older proxies may not serve the Pi catalog. Keep the existing route policy unless canceled.
-    signal.throwIfAborted();
-    return;
+    // Older proxies may not serve the Pi catalog.
   }
   signal.throwIfAborted();
-  if (!isRecord(catalog) || !Array.isArray(catalog.models) || catalog.models.length > 10000) return;
-  for (const entry of catalog.models) {
+  const entries =
+    isRecord(catalog) && Array.isArray(catalog.models) && catalog.models.length <= 10000
+      ? catalog.models
+      : [];
+  const confirmedEffort = new Set<string>();
+  for (const entry of entries) {
     if (!isRecord(entry) || !isModelId(entry.slug)) continue;
     const compat = candidates.get(entry.slug);
     if (!compat) continue;
     if (entry.supports_openai_grammar_tools === false) compat.supportsOpenAIGrammarTools = false;
-    if (entry.supports_reasoning_effort_updates === false) compat.supportsMidConvoEffort = false;
+    if (entry.supports_reasoning_effort_updates === true) confirmedEffort.add(entry.slug);
+    else if (entry.supports_reasoning_effort_updates === false) compat.supportsMidConvoEffort = false;
+  }
+  // An incomplete refresh must not restore unsupported updates in the offline catalog.
+  for (const [id, compat] of candidates) {
+    if (compat.supportsMidConvoEffort && !confirmedEffort.has(id)) compat.supportsMidConvoEffort = false;
   }
 }
 
