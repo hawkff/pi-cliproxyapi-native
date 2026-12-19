@@ -113,9 +113,11 @@ test("configuration normalizes prefixes and rejects unsafe or invalid values", (
     { quota: null },
     { quota: { waitForWeeklyReset: "true" } },
     { quota: { unknown: true } },
+    ...[null, "529", 399, 429.5, 600].map((cooldownStatusCode) => ({ quota: { cooldownStatusCode } })),
   ]) {
     assert.throws(() => parseConfig(value));
   }
+  assert.equal(parseConfig({}).quota.cooldownStatusCode, 529);
   assert.equal(parseConfig({}).quota.waitForWeeklyReset, false);
   assert.equal(parseConfig({ quota: { waitForWeeklyReset: true } }).quota.waitForWeeklyReset, true);
   assert.equal(
@@ -1010,11 +1012,19 @@ const gatewayError = {
   },
 };
 
-test("503 waits outside SDK retries and only publishes the recovered stream", {
+test("service cooldowns wait outside SDK retries and only publish the recovered stream", {
   timeout: 10000,
 }, async (t) => {
-  for (const index of [1, 4, 0, 3]) {
-    await t.test(known[index].api, async (t) => {
+  for (const [index, status] of [
+    [1, 503],
+    [4, 503],
+    [0, 503],
+    [3, 503],
+    [0, 529],
+    [3, 529],
+    [1, 425],
+  ]) {
+    await t.test(`${known[index].api} HTTP ${status}`, async (t) => {
       t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2030-01-01T00:00:00Z") });
       const waiting = Promise.withResolvers<void>();
       const updates: (number | undefined)[] = [];
@@ -1023,7 +1033,7 @@ test("503 waits outside SDK retries and only publishes the recovered stream", {
         req.resume();
         if (++requests === 1) {
           res
-            .writeHead(503, {
+            .writeHead(status, {
               "content-type": "application/json",
               date: "Thu, 01 Jan 2026 00:00:00 GMT",
               "retry-after": "Thu, 01 Jan 2026 00:01:10 GMT",
@@ -1031,10 +1041,13 @@ test("503 waits outside SDK retries and only publishes the recovered stream", {
             .end(JSON.stringify(gatewayError));
         } else respond(res, known[index].api, known[index].id);
       });
-      const config = parseConfig({ baseUrl });
-      const provider = createCliproxyProvider(config, known, (_id, seconds) => {
+      const config = parseConfig({ baseUrl, quota: status === 425 ? { cooldownStatusCode: status } : {} });
+      const provider = createCliproxyProvider(config, known, (_id, seconds, service) => {
         updates.push(seconds);
-        if (seconds !== undefined) waiting.resolve();
+        if (seconds !== undefined) {
+          assert.equal(service?.status, status);
+          waiting.resolve();
+        }
       });
       const stream = provider.streamSimple(
         mapCatalog(catalog, config, known).models[index],
@@ -1134,6 +1147,14 @@ test("quota waiting is cancellable and ordinary failures keep native error behav
     },
     { status: 429, headers: {}, body: { error: { type: "rate_limit_error" } }, waits: false },
     { status: 503, headers: {}, body: { error: { message: "server_busy" } }, waits: false },
+    { status: 425, headers: { "retry-after": "3180" }, body: gatewayError, waits: false },
+    { status: 529, headers: {}, body: { error: { type: "overloaded_error" } }, waits: false },
+    {
+      status: 529,
+      headers: { "retry-after": "30", "x-should-retry": "false" },
+      body: gatewayError,
+      waits: false,
+    },
     { status: 503, headers: { "retry-after": "invalid" }, body: gatewayError, waits: false },
     { status: 503, headers: { "retry-after": "604801" }, body: gatewayError, waits: false },
     {
@@ -1250,6 +1271,7 @@ function mockClaudeManagement(t: TestContext, baseUrl: string, usage: (account: 
     assert.equal(body.method, "GET");
     assert.equal(body.url, "https://api.anthropic.com/api/oauth/usage");
     assert.equal(body.header.Authorization, "Bearer $TOKEN$");
+    assert.equal(body.header["User-Agent"], "claude-cli/2.1.351 (external, cli)");
     seen.calls++;
     return Response.json({
       status_code: seen.status,
@@ -1729,36 +1751,45 @@ test("API-key and Copilot routes return errors without Claude OAuth lookup or ro
   }
 });
 
-test("OAuth routes retain live quota handling for the prefixed model", async (t) => {
-  const id = `oauth/${known[0].id}`;
-  let requests = 0;
-  const baseUrl = await server(t, (req, res) => {
-    req.resume();
-    requests++;
-    claudeCooldown(res);
+for (const status of [429, 529]) {
+  test(`OAuth routes retain live quota handling for the prefixed model on HTTP ${status}`, async (t) => {
+    const id = `oauth/${known[0].id}`;
+    let requests = 0;
+    const baseUrl = await server(t, (req, res) => {
+      req.resume();
+      requests++;
+      if (status === 429) claudeCooldown(res);
+      else
+        res.writeHead(status, { "content-type": "application/json", "retry-after": "120" }).end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "overloaded_error", message: "Rate limit reached. (retry after 2m0s)" },
+          }),
+        );
+    });
+    const seen = mockClaudeManagement(t, baseUrl, () => claudeUsage(Date.now() + 900000, 0, 100));
+    seen.modelIds = [id];
+    const config = parseConfig({ baseUrl });
+    const provider = createCliproxyProvider(config, known);
+    const model = mapCatalog({ data: [{ id }] }, config, known).models[0];
+    assert.ok(model);
+    const result = await provider
+      .streamSimple(
+        model,
+        normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] }),
+        {
+          apiKey: key,
+          maxRetries: 0,
+          signal: AbortSignal.timeout(5000),
+          env: { CLIPROXYAPI_MANAGEMENT_KEY: "fixture-management-key" },
+        },
+      )
+      .result();
+    assert.match(result.errorMessage ?? "", /Seven-day quota is exhausted/);
+    assert.equal(seen.calls, 1);
+    assert.equal(requests, 1);
   });
-  const seen = mockClaudeManagement(t, baseUrl, () => claudeUsage(Date.now() + 900000, 0, 100));
-  seen.modelIds = [id];
-  const config = parseConfig({ baseUrl });
-  const provider = createCliproxyProvider(config, known);
-  const model = mapCatalog({ data: [{ id }] }, config, known).models[0];
-  assert.ok(model);
-  const result = await provider
-    .streamSimple(
-      model,
-      normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] }),
-      {
-        apiKey: key,
-        maxRetries: 0,
-        signal: AbortSignal.timeout(5000),
-        env: { CLIPROXYAPI_MANAGEMENT_KEY: "fixture-management-key" },
-      },
-    )
-    .result();
-  assert.match(result.errorMessage ?? "", /Seven-day quota is exhausted/);
-  assert.equal(seen.calls, 1);
-  assert.equal(requests, 1);
-});
+}
 
 test("OAuth alias quota lookup uses canonical metadata and prefers the full alias", async (t) => {
   const id = "oauth/team-chat";
@@ -1871,7 +1902,7 @@ test("quota and service waits show distinct countdowns and clear on cancellation
     await handler({ type: "session_start" }, ctx);
   // A frozen clock keeps the countdown at the full delay.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2030-01-01T00:00:00Z") });
-  for (code of [429, 503]) {
+  for (code of [429, 503, 529]) {
     waiting = Promise.withResolvers<void>();
     const controller = new AbortController();
     t.after(() => controller.abort());
@@ -1883,11 +1914,13 @@ test("quota and service waits show distinct countdowns and clear on cancellation
       )
       .result();
     await waiting.promise;
-    const label = code === 429 ? "quota" : "HTTP 503";
+    const label = code === 429 ? "quota" : `HTTP ${code}`;
     assert.deepEqual(status.at(-1), ["cliproxyapi-quota", `CLIProxyAPI ${label}: retry in 0h 53m 1s`]);
     assert.equal(notices.length, 1);
     const notice = notices.pop() ?? "";
-    assert.match(notice, code === 429 ? /^CLIProxyAPI quota limit\./ : /503.*No account.*gpt-fixture/);
+    if (code === 429) assert.match(notice, /^CLIProxyAPI quota limit\./);
+    else if (code === 503) assert.match(notice, /503.*No account.*gpt-fixture/);
+    else assert.match(notice, /HTTP 529/);
     assert.match(notice, /Retrying at .+\. Cancel the current request to stop/);
     assert.doesNotMatch(notice, /html|private/i);
     controller.abort();
@@ -2624,8 +2657,8 @@ test("previous-policy caches cannot restore GPT-image chat aliases", async (t) =
 test("catalogs saved under an older metadata policy cannot be restored offline", async (t) => {
   t.mock.method(globalThis, "fetch", () => assert.fail("Offline restoration must not contact the proxy"));
   const config = parseConfig({});
-  // 7 inferred grammar support without checking the proxy's route capabilities.
-  for (const version of [5, 6, 7, 8]) {
+  // 8 did not check the proxy's effort restrictions.
+  for (const version of [5, 6, 7, 8, 9]) {
     const provider = createCliproxyProvider(config, known);
     await provider.refreshModels({
       allowNetwork: false,
@@ -2644,7 +2677,7 @@ test("catalogs saved under an older metadata policy cannot be restored offline",
       },
     });
     // The current policy restores the same entry, so only the version blocks the older cache.
-    assert.equal(provider.getModels().length, version === 8 ? 1 : 0);
+    assert.equal(provider.getModels().length, version === 9 ? 1 : 0);
   }
 });
 
@@ -3097,7 +3130,7 @@ test("OpenAI routes keep Pi's Responses capabilities, and only API keys keep mid
   assert.ok(compatFlags(compat(`api/${grok.id}`, "xai")).every((value) => value === false));
 });
 
-test("refresh honors exact Pi grammar vetoes without replacing the discovery catalog", async (t) => {
+test("refresh honors exact grammar and effort restrictions without replacing the discovery catalog", async (t) => {
   const {
     sources,
     references: [reference],
@@ -3114,9 +3147,9 @@ test("refresh honors exact Pi grammar vetoes without replacing the discovery cat
     res.writeHead(status).end(
       JSON.stringify({
         models: [
-          { slug: ids[1], supports_openai_grammar_tools: true },
+          { slug: ids[1], supports_openai_grammar_tools: true, supports_reasoning_effort_updates: false },
           { slug: ids[0], supports_openai_grammar_tools: false, apply_patch_tool_type: "freeform" },
-          { slug: ids[2], supports_openai_grammar_tools: "false" },
+          { slug: ids[2], supports_openai_grammar_tools: "false", supports_reasoning_effort_updates: true },
           { slug: "unlisted", supports_openai_grammar_tools: true },
           null,
         ],
@@ -3148,10 +3181,12 @@ test("refresh honors exact Pi grammar vetoes without replacing the discovery cat
     supportsMidConvoEffort: false,
     supportsOpenAIGrammarTools: false,
   });
-  assert.deepEqual(models[1].compat, reference.compat);
+  assert.deepEqual(models[1].compat, { ...reference.compat, supportsMidConvoEffort: false });
   assert.deepEqual(models[2].compat, { ...reference.compat, supportsMidConvoEffort: false });
   status = 404;
-  assert.deepEqual((await refresh())[0].compat, { ...reference.compat, supportsMidConvoEffort: false });
+  const fallback = await refresh();
+  assert.deepEqual(fallback[0].compat, { ...reference.compat, supportsMidConvoEffort: false });
+  assert.deepEqual(fallback[1].compat, reference.compat);
 });
 
 function toolSummary(tools: unknown) {

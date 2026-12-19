@@ -5,7 +5,7 @@ import { type Config, deadline, isRecord, readJson } from "./config.ts";
 export type RetryWaitHandler = (
   id: symbol,
   remainingSeconds: number | undefined,
-  serviceError?: string,
+  service?: { status: number; summary: string },
 ) => void;
 
 const WEEK_MS = 7 * 86400000;
@@ -172,8 +172,8 @@ export async function fetchClaudeQuota(
           Authorization: "Bearer $TOKEN$",
           "Content-Type": "application/json",
           "anthropic-beta": "oauth-2025-04-20",
-          // CLIProxyAPI 8.1.23 presents this Claude Code version for OAuth accounts.
-          "User-Agent": "claude-cli/2.1.321 (external, cli)",
+          // CLIProxyAPI 8.1.30 presents this Claude Code version for OAuth accounts.
+          "User-Agent": "claude-cli/2.1.351 (external, cli)",
         },
       });
       if (!isRecord(response) || typeof response.status_code !== "number")

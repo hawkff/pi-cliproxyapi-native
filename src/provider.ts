@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import {
-  applyGrammarCapabilities,
+  applyResponsesCapabilities,
   type CpaApi,
   endpoint,
   fetchCatalog,
@@ -131,7 +131,7 @@ function serverFailure(response: ChatResponse, message: string, model: string) {
     headers.get("x-should-retry") !== "false"
   )
     retryAt = Date.now() + 60000;
-  return { html, summary, retryAt: retryAt === undefined ? undefined : retryAt + 1000 };
+  return { status, html, summary, retryAt: retryAt === undefined ? undefined : retryAt + 1000 };
 }
 
 export function quotaRetryAt(
@@ -161,13 +161,13 @@ async function waitForRetry(
   resetAt: number,
   signal?: AbortSignal,
   onWait?: RetryWaitHandler,
-  serviceError?: string,
+  service?: ReturnType<typeof serverFailure>,
 ) {
   const id = Symbol();
   try {
     for (let remaining = resetAt - Date.now(); remaining > 0; remaining = resetAt - Date.now()) {
       signal?.throwIfAborted();
-      onWait?.(id, Math.ceil(remaining / 1000), serviceError);
+      onWait?.(id, Math.ceil(remaining / 1000), service);
       await sleep(Math.min(remaining, 1000), undefined, { signal });
     }
     signal?.throwIfAborted();
@@ -236,7 +236,8 @@ function route(
             response = undefined;
             const result = await (options?.fetch ?? globalThis.fetch)(input, init);
             const retryAt =
-              result.status === 503 &&
+              result.status !== 429 &&
+              (result.status === 503 || result.status === config.quota.cooldownStatusCode) &&
               !retriedService &&
               !warming &&
               result.headers.get("x-should-retry") !== "false"
@@ -250,7 +251,7 @@ function route(
               if (model.api === "google-generative-ai" && options?.maxRetries) {
                 // Google's SDK drops error headers, so pass them straight to Pi's retry handler.
                 void result.body?.cancel().catch(() => {});
-                throw Object.assign(new Error("CLIProxyAPI (HTTP 503): Service unavailable."), {
+                throw Object.assign(new Error(`CLIProxyAPI (HTTP ${result.status}): Service unavailable.`), {
                   status: result.status,
                   headers,
                 });
@@ -279,7 +280,9 @@ function route(
             let retry = false;
             for await (const event of run(retriedService)) {
               const service =
-                event.type === "error" && response && response.status >= 500
+                event.type === "error" &&
+                response &&
+                (response.status >= 500 || response.retryAt !== undefined)
                   ? serverFailure(response, event.error.errorMessage ?? "", model.id)
                   : undefined;
               if (event.type === "error" && event.reason === "error" && !started && !warming) {
@@ -294,7 +297,11 @@ function route(
                 const checkClaude =
                   liveClaude &&
                   (upstream === undefined || upstream === "claude") &&
-                  isQuotaFailure(failure, response?.status);
+                  (isQuotaFailure(failure, response?.status) ||
+                    // Claude rewrites the error type for custom cooldowns but keeps this retry hint.
+                    (response?.retryAt !== undefined &&
+                      typeof failure?.message === "string" &&
+                      /\(retry after (?:\d+h)?(?:\d+m)?\d+s\)$/.test(failure.message)));
                 if ((checkClaude || resetAt) && !options?.signal?.aborted) {
                   waitDeadline ??= Date.now() + 7 * 86400000 + 1000;
                   try {
@@ -318,9 +325,9 @@ function route(
                       }
                       if (resetAt > waitDeadline)
                         throw new Error("The seven-day waiting deadline was reached.");
-                      await waitForRetry(resetAt, options?.signal, onWait, service?.summary);
-                      if (service) retriedService = true;
+                      await waitForRetry(resetAt, options?.signal, onWait, service);
                     }
+                    if (service) retriedService = true;
                     if (Date.now() >= waitDeadline)
                       throw new Error("The seven-day waiting deadline was reached.");
                   } catch (error) {
@@ -374,7 +381,7 @@ export function createCliproxyProvider(
   let skipped: string[] = [];
   const standardAuth = envApiKeyAuth("CLIProxyAPI API key", ["CLIPROXYAPI_API_KEY"]);
   const scope = createHash("sha256")
-    .update(JSON.stringify([8, { baseUrl: config.baseUrl, aliases: config.aliases }]))
+    .update(JSON.stringify([9, { baseUrl: config.baseUrl, aliases: config.aliases }]))
     .digest("hex");
   const provider = createProvider<CpaApi>({
     id: PROVIDER_ID,
@@ -405,7 +412,7 @@ export function createCliproxyProvider(
       }
       const payload = await fetchCatalog(config, context.credential.key, context.signal);
       const chat = mapCatalog(payload, config, metadata());
-      await applyGrammarCapabilities(chat.models, config, context.credential.key, context.signal);
+      await applyResponsesCapabilities(chat.models, config, context.credential.key, context.signal);
       skipped = chat.skipped;
       return [...chat.models, ...mapImageModels(payload, config)];
     },

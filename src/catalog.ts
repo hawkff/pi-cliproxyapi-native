@@ -72,17 +72,20 @@ export async function fetchCatalog(config: Config, key: string, signal: AbortSig
   }
 }
 
-// The Pi catalog reports native grammar support per public route, but omits the owners used for discovery.
-export async function applyGrammarCapabilities(
+// The Pi catalog omits owners. Use it only to narrow capabilities for exact public routes.
+export async function applyResponsesCapabilities(
   models: Model<CpaApi>[],
   config: Config,
   key: string,
   signal: AbortSignal,
 ) {
   const candidates = new Map(
-    models
-      .filter((model) => hasApi(model, "openai-responses") && model.compat?.supportsOpenAIGrammarTools)
-      .map((model) => [model.id, model]),
+    models.flatMap((model) =>
+      hasApi(model, "openai-responses") &&
+      (model.compat?.supportsOpenAIGrammarTools || model.compat?.supportsMidConvoEffort)
+        ? [[model.id, model.compat] as const]
+        : [],
+    ),
   );
   if (!candidates.size) return;
   let catalog: unknown;
@@ -96,9 +99,11 @@ export async function applyGrammarCapabilities(
   signal.throwIfAborted();
   if (!isRecord(catalog) || !Array.isArray(catalog.models) || catalog.models.length > 10000) return;
   for (const entry of catalog.models) {
-    if (!isRecord(entry) || !isModelId(entry.slug) || entry.supports_openai_grammar_tools !== false) continue;
-    const model = candidates.get(entry.slug);
-    if (model) model.compat = { ...model.compat, supportsOpenAIGrammarTools: false };
+    if (!isRecord(entry) || !isModelId(entry.slug)) continue;
+    const compat = candidates.get(entry.slug);
+    if (!compat) continue;
+    if (entry.supports_openai_grammar_tools === false) compat.supportsOpenAIGrammarTools = false;
+    if (entry.supports_reasoning_effort_updates === false) compat.supportsMidConvoEffort = false;
   }
 }
 
@@ -440,7 +445,7 @@ export function mapCatalog(value: unknown, config: Config, known: readonly Model
           : api === "google-generative-ai"
             ? reference.compat
             : openai
-              ? // ChatGPT subscriptions ignore configuration_update effort items; only API keys apply them.
+              ? // Older proxies advertise effort updates even on subscription routes that ignore them.
                 { ...reference.compat, ...(prefix === "api" ? {} : { supportsMidConvoEffort: false }) }
               : {
                   ...reference.compat,

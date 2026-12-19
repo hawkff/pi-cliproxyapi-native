@@ -41,17 +41,17 @@ export default async function (pi: ExtensionAPI) {
     config,
     // Session context exposes Pi's refreshed catalogs, including models newer than its bundled data.
     () => metadataCatalog(context && ((id) => context?.modelRegistry.getProvider(id)?.getModels())),
-    (id, seconds, serviceError) => {
+    (id, seconds, service) => {
       if (!context) return;
       if (seconds === undefined) waits.delete(id);
       else {
         if (!waits.has(id)) {
-          const reason = serviceError ?? "CLIProxyAPI quota limit.";
+          const reason = service?.summary ?? "CLIProxyAPI quota limit.";
           const message = `${reason} Retrying at ${new Date(Date.now() + seconds * 1000).toLocaleString()}. Cancel the current request to stop waiting.`;
           if (context.mode === "print" || context.mode === "json") process.stderr.write(`${message}\n`);
           else context.ui.notify(message, "warning");
         }
-        waits.set(id, { seconds, label: serviceError ? "HTTP 503" : "quota" });
+        waits.set(id, { seconds, label: service ? `HTTP ${service.status}` : "quota" });
       }
       const [next] = [...waits.values()].sort((a, b) => a.seconds - b.seconds);
       const remaining = next?.seconds ?? 0;
