@@ -20,7 +20,7 @@ Chat uses Pi's native API adapters and model metadata, with availability from yo
 - [Chat models](#chat-models)
   - [Refresh](#refresh)
   - [Wait for quota reset](#wait-for-quota-reset)
-  - [HTTP 503 cooldowns](#http-503-cooldowns)
+  - [Service cooldowns](#service-cooldowns)
   - [Retry failed turns](#retry-failed-turns)
   - [Prompt cache refreshes](#prompt-cache-refreshes)
   - [Compaction](#compaction)
@@ -33,7 +33,7 @@ Chat uses Pi's native API adapters and model metadata, with availability from yo
 
 ## Install
 
-The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.27. It runs on Pi 1.7.0 or
+The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.31. It runs on Pi 1.7.0 or
 newer with Node.js 22.19 or newer. Configure your upstream accounts and start
 CLIProxyAPI before connecting Pi. The extension uses Pi's packages and needs
 no compilation.
@@ -41,13 +41,13 @@ no compilation.
 If you installed `pi-cliproxy-native`, remove it before installing the renamed package. Both register the same `cliproxyapi` provider.
 
 ```sh
-pi install npm:pi-cliproxyapi-native@0.3.18
+pi install npm:pi-cliproxyapi-native@0.3.19
 ```
 
 To install from Git, run:
 
 ```sh
-pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.18
+pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.19
 ```
 
 For a local checkout, use `pi install /path/to/pi-cliproxyapi-native`. After an
@@ -271,9 +271,9 @@ During a session, the extension also reads the provider catalogs that Pi refresh
 
 Run `/cliproxyapi-refresh` to update the chat and image catalogs. It reports
 both counts and lists up to 20 IDs with missing or ambiguous Pi metadata.
-If you upgrade from a version older than 0.3.17, refresh once online before
-using offline mode.
-The extension ignores catalogs saved under the previous routing rules.
+After upgrading to 0.3.19, run `/cliproxyapi-refresh` once online before using
+offline mode. The extension ignores catalogs saved under the previous routing
+rules.
 
 ### Wait for quota reset
 
@@ -307,18 +307,37 @@ or `reset_seconds` in a `model_cooldown` error. Those waits share the same
 seven-day deadline but cannot inspect live weekly usage. Image and video
 generation still do not retry.
 
-### HTTP 503 cooldowns
+### Service cooldowns
 
-If CLIProxyAPI returns HTTP 503 with a future `Retry-After` time, the extension
-shows a countdown and retries the chat or compaction request once before Pi
-uses its own retries. The header can specify seconds or an HTTP date. Cancel
-the current request to stop the countdown.
+On HTTP 503 or 529 with a future `Retry-After` time, the extension shows a
+countdown and retries the chat or compaction request once before Pi uses its
+own retries. The header can specify seconds or an HTTP date. Cancel the current
+request to stop the countdown.
 
-If `auth_unavailable` includes an upstream HTML error page but no `Retry-After`
-header, the extension uses CLIProxyAPI's default one-minute cooldown. Both
-waits include a one-second buffer. If the request fails again, Pi shows a
-short explanation instead of the HTML. The extension never replays a response
-that has started streaming.
+CLIProxyAPI 8.1.30 added `routing.cooldown.status-code`. If you use a code
+other than 429, 503 or 529, set `quota.cooldownStatusCode` in
+`~/.pi/agent/pi-cliproxyapi.json` to the same integer, then run `/reload`.
+For example:
+
+```json
+{
+  "quota": { "cooldownStatusCode": 425 }
+}
+```
+
+This setting accepts 400 through 599 and replaces 529. HTTP 429 and 503 keep
+their usual behavior. Choose a code that your proxy reserves for cooldowns.
+Other errors with that code and a valid `Retry-After` also trigger a retry.
+
+With live Claude lookup enabled, the configured cooldown code and Claude's
+retry hint also trigger a quota check. The extension respects both deadlines.
+If it can't verify quota, it stops rather than guessing when to retry.
+
+On HTTP 503, if `auth_unavailable` includes an upstream HTML error page but
+no `Retry-After` header, the extension uses CLIProxyAPI's default one-minute
+cooldown. All waits include a one-second buffer. If the request fails again,
+Pi shows a short explanation instead of the HTML. The extension never replays
+a response that has started streaming.
 
 ### Retry failed turns
 
@@ -338,7 +357,7 @@ CLIProxyAPI keeps OAuth Claude caches for an hour. The extension reports a one-h
 
 CLIProxyAPI 8.1.15 added the `cloak.cache-ttl` setting, which can be set globally, per API key, or per credential. Leave it empty or at `1h` to keep the one-hour caches. With `5m`, OAuth Claude caches under Pi's default short retention expire after five minutes, but Pi still assumes an hour and won't refresh them before they expire. Set `promptCache.short` to 300 for those IDs through `modelOverrides`, so Pi refreshes them in time. Pi's long retention asks for one-hour caches explicitly, and the proxy keeps them.
 
-Background cache refreshes skip quota waits and HTTP 503 cooldowns.
+Background cache refreshes skip quota waits and service cooldowns.
 
 ### Compaction
 
@@ -465,15 +484,19 @@ strict tools, grammar tools such as codemode, tool search, and instructions
 or tools added mid-conversation. OpenAI-compatible providers and other model
 families keep these capabilities off.
 
-If Pi would send native grammar tools, chat discovery also requests
-`/v1/models?client_version=pi`. Since CLIProxyAPI 8.1.26, the proxy can report
-`supports_openai_grammar_tools: false` for a specific route. Pi then sends
-those tools as functions on that route. Support for `apply_patch` alone
-doesn't imply grammar support. If the flag is missing or the extra lookup
-fails, Pi keeps the previous route rules. The lookup has a three-second
-timeout and a 4 MiB limit.
+If Pi supports native grammar tools or mid-conversation effort updates, chat
+discovery also requests `/v1/models?client_version=pi`. The proxy can rule out
+either capability for a specific route:
 
-On `api/` routes, Pi can send thinking effort as a `configuration_update` item. ChatGPT subscriptions ignore that item, so unprefixed and `oauth/` routes send the effort as a request field.
+- With `supports_openai_grammar_tools: false`, Pi sends grammar tools as
+  functions. Support for `apply_patch` alone doesn't imply grammar support.
+- On `api/` routes, Pi sends a `configuration_update` item only if Pi supports
+  it and the exact route lists `supports_reasoning_effort_updates: true`.
+  Unprefixed and `oauth/` routes always use a request field because older
+  proxies can advertise updates that subscriptions ignore.
+
+The lookup has a three-second timeout and a 4 MiB limit. If the lookup fails,
+Pi keeps its grammar settings and sends thinking effort as a request field.
 
 When Pi omits strictness in the top-level Responses tool list, the extension sends `strict: null`, so optional arguments remain optional. Tools declared inside the conversation keep Pi's strictness values. Explicit payload hooks retain final control.
 
@@ -481,9 +504,9 @@ OpenAI images POST `model`, `prompt`, `n`, and supplied controls to `/v1/images/
 
 OpenAI image POSTs use a dedicated HTTP connection. It follows `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` from the environment, where Pi also places its `httpProxy` setting, on Node 22.21+ and 24.5+. Older Node versions connect directly. The connection disables socket timeouts so the ten-minute deadline controls the request, requests identity encoding, and rejects compressed responses.
 
-The OpenAI image implementation follows CLIProxyAPI v8.1.27's
-[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/sdk/api/handlers/openai/openai_images_handlers.go)
-and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/internal/runtime/executor/codex_openai_images.go),
+The OpenAI image implementation follows CLIProxyAPI v8.1.31's
+[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.31/sdk/api/handlers/openai/openai_images_handlers.go)
+and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.31/internal/runtime/executor/codex_openai_images.go),
 plus the OpenAI
 [generation](https://developers.openai.com/api/reference/resources/images/methods/generate)
 and [editing](https://developers.openai.com/api/reference/resources/images/methods/edit)
