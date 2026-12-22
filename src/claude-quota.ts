@@ -172,8 +172,8 @@ export async function fetchClaudeQuota(
           Authorization: "Bearer $TOKEN$",
           "Content-Type": "application/json",
           "anthropic-beta": "oauth-2025-04-20",
-          // CLIProxyAPI 8.1.30 presents this Claude Code version for OAuth accounts.
-          "User-Agent": "claude-cli/2.1.351 (external, cli)",
+          // CLIProxyAPI 8.1.36 presents this Claude Code version for OAuth accounts.
+          "User-Agent": "claude-cli/2.1.354 (external, cli)",
         },
       });
       if (!isRecord(response) || typeof response.status_code !== "number")

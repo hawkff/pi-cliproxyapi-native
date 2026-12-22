@@ -124,6 +124,9 @@ test("configuration normalizes prefixes and rejects unsafe or invalid values", (
     parseConfig({ baseUrl: "https://old.example" }, "https://new.example").baseUrl,
     "https://new.example",
   );
+  assert.equal(parseConfig({ baseUrl: "https://old.example" }, "").baseUrl, "https://old.example");
+  assert.equal(parseConfig({}, "").baseUrl, "http://localhost:8317");
+  assert.throws(() => parseConfig({ baseUrl: "" }));
 });
 
 test("mapping keeps native metadata and routes every supported family to the proxy", () => {
@@ -1271,7 +1274,7 @@ function mockClaudeManagement(t: TestContext, baseUrl: string, usage: (account: 
     assert.equal(body.method, "GET");
     assert.equal(body.url, "https://api.anthropic.com/api/oauth/usage");
     assert.equal(body.header.Authorization, "Bearer $TOKEN$");
-    assert.equal(body.header["User-Agent"], "claude-cli/2.1.351 (external, cli)");
+    assert.equal(body.header["User-Agent"], "claude-cli/2.1.354 (external, cli)");
     seen.calls++;
     return Response.json({
       status_code: seen.status,

@@ -104,7 +104,8 @@ export function parseConfig(value: unknown, baseUrlOverride?: string) {
     }),
   );
   return {
-    baseUrl: normalizeBaseUrl(baseUrlOverride ?? value.baseUrl ?? DEFAULT_BASE_URL),
+    // An empty environment variable counts as unset, like an empty CLIPROXYAPI_API_KEY.
+    baseUrl: normalizeBaseUrl(baseUrlOverride || (value.baseUrl ?? DEFAULT_BASE_URL)),
     aliases,
     quota: { waitForWeeklyReset: quota.waitForWeeklyReset ?? false, cooldownStatusCode },
   };
