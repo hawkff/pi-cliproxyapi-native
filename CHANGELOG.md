@@ -2,6 +2,16 @@
 
 For releases before 0.3.6, see the [GitHub releases](https://github.com/hawkff/pi-cliproxyapi-native/releases).
 
+## [0.3.20] - 2026-12-22
+
+- The extension targets Pi 1.11.0 and CLIProxyAPI 8.1.36. Pi 1.11.0 adds
+  metadata for Claude Opus 5.6, Claude Sonnet 5.6, and Gemini Helium, so they
+  register without an alias when your proxy lists them.
+- Live Claude quota requests use Claude Code 2.1.354, the default in
+  CLIProxyAPI 8.1.36.
+- An empty `CLIPROXYAPI_BASE_URL` now counts as unset. Before, it stopped the
+  extension from loading.
+
 ## [0.3.19] - 2026-12-19
 
 - Chat and compaction now wait for `Retry-After` on HTTP 529. If your proxy uses
