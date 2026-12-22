@@ -33,7 +33,7 @@ Chat uses Pi's native API adapters and model metadata, with availability from yo
 
 ## Install
 
-The extension targets Pi 1.10.0 and CLIProxyAPI 8.1.31. It runs on Pi 1.7.0 or
+The extension targets Pi 1.11.0 and CLIProxyAPI 8.1.36. It runs on Pi 1.7.0 or
 newer with Node.js 22.19 or newer. Configure your upstream accounts and start
 CLIProxyAPI before connecting Pi. The extension uses Pi's packages and needs
 no compilation.
@@ -271,9 +271,9 @@ During a session, the extension also reads the provider catalogs that Pi refresh
 
 Run `/cliproxyapi-refresh` to update the chat and image catalogs. It reports
 both counts and lists up to 20 IDs with missing or ambiguous Pi metadata.
-After upgrading to 0.3.19, run `/cliproxyapi-refresh` once online before using
-offline mode. The extension ignores catalogs saved under the previous routing
-rules.
+After upgrading from 0.3.18 or earlier, run `/cliproxyapi-refresh` once online
+before using offline mode. The extension ignores catalogs saved under the
+previous routing rules.
 
 ### Wait for quota reset
 
@@ -378,9 +378,10 @@ the current list in place. Recognized owners resolve duplicate metadata IDs.
 Ambiguous cross-family matches stay out.
 
 For example, CLIProxyAPI 8.1.27 lists `gpt-6-chat-thinking` and
-`gemini-omni-1.2-flash`. Pi 1.10.0 has no metadata for either, so
+`gemini-omni-1.2-flash`. Pi 1.11.0 has no metadata for either, so
 `/cliproxyapi-refresh` reports them as unregistered until you add an alias.
-Pi 1.10.0 includes `claude-fable-5-2`, which registers without one.
+Pi 1.11.0 includes `claude-opus-5-6` and `claude-sonnet-5-6`, which register
+without one.
 
 For GitHub Copilot chat, select the full advertised ID, such as
 `copilot/mai-code-2` or `oauth/copilot/claude-sonnet-5.5`. For entries owned by
@@ -477,7 +478,7 @@ Run `/reload` after changing settings and `/cliproxyapi-refresh` before starting
 
 Claude uses the legacy fine-grained tool-streaming header in place of eager tool fields. Claude message threads stay off, because a proxy route that drops the `thread` field would send only the newest messages.
 
-The extension doesn't ask Claude for server-side refusal fallbacks. CLIProxyAPI 8.0.66 and newer inject them only when `upstream.claude.server-side-fallback` is on, and the setting is off by default. Older versions inject them into Claude Opus 5.5 and Fable 5.1 requests on OAuth accounts. Keep the setting off and keep `fallbacks` out of the proxy's payload rules, because Pi stops with an error when a fallback model takes over after the answer has started.
+The extension doesn't ask Claude for server-side refusal fallbacks. CLIProxyAPI 8.0.66 and newer inject them only when `upstream.claude.server-side-fallback` is on, and the setting is off by default. CLIProxyAPI 8.1.36 adds Claude Opus 5.6 to the models it covers. Versions before 8.0.66 inject them into Claude Opus 5.5 and Fable 5.1 requests on OAuth accounts. Keep the setting off and keep `fallbacks` out of the proxy's payload rules, because Pi stops with an error when a fallback model takes over after the answer has started.
 
 GPT models on OpenAI and Codex routes keep Pi's Responses capabilities:
 strict tools, grammar tools such as codemode, tool search, and instructions
@@ -504,9 +505,9 @@ OpenAI images POST `model`, `prompt`, `n`, and supplied controls to `/v1/images/
 
 OpenAI image POSTs use a dedicated HTTP connection. It follows `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` from the environment, where Pi also places its `httpProxy` setting, on Node 22.21+ and 24.5+. Older Node versions connect directly. The connection disables socket timeouts so the ten-minute deadline controls the request, requests identity encoding, and rejects compressed responses.
 
-The OpenAI image implementation follows CLIProxyAPI v8.1.31's
-[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.31/sdk/api/handlers/openai/openai_images_handlers.go)
-and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.31/internal/runtime/executor/codex_openai_images.go),
+The OpenAI image implementation follows CLIProxyAPI v8.1.36's
+[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.36/sdk/api/handlers/openai/openai_images_handlers.go)
+and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.36/internal/runtime/executor/codex_openai_images.go),
 plus the OpenAI
 [generation](https://developers.openai.com/api/reference/resources/images/methods/generate)
 and [editing](https://developers.openai.com/api/reference/resources/images/methods/edit)
