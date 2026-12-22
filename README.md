@@ -41,13 +41,13 @@ no compilation.
 If you installed `pi-cliproxy-native`, remove it before installing the renamed package. Both register the same `cliproxyapi` provider.
 
 ```sh
-pi install npm:pi-cliproxyapi-native@0.3.19
+pi install npm:pi-cliproxyapi-native@0.3.20
 ```
 
 To install from Git, run:
 
 ```sh
-pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.19
+pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.20
 ```
 
 For a local checkout, use `pi install /path/to/pi-cliproxyapi-native`. After an
