@@ -75,7 +75,7 @@ test("retired Gemini previews show replacements but cannot be selected or used f
       const [retired, active] = pickerCatalog(catalog);
       assert.equal(retired.id, id);
       assert.equal(retired.supported, false);
-      assert.equal(retired.disabledReason, `Retired by Google. Choose ${replacement} if available.`);
+      assert.equal(retired.disabledReason, `Retired by Google. Use ${prefix}${replacement} if listed.`);
       assert.equal(active.supported, true);
       assert.deepEqual(
         mapMediaCatalog(catalog).map((model) => model.id),
