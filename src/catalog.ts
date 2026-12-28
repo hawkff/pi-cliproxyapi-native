@@ -167,6 +167,7 @@ const mediaModels = new Map<
     purpose: MediaPurpose;
     route?: "xai" | "gemini" | "openai";
     disabledReason?: string;
+    retiredReplacement?: string;
     price?: readonly [number, number, number];
   }
 >([
@@ -205,6 +206,14 @@ const mediaModels = new Map<
   ["gemini-3-pro-image", { name: "Nano Banana Pro", purpose: "image", route: "gemini" }],
   ["gemini-3.1-flash-lite-image", { name: "Nano Banana 2 Lite", purpose: "image", route: "gemini" }],
   ["gemini-nano-banana-3", { name: "Nano Banana 3", purpose: "image", route: "gemini" }],
+  [
+    "gemini-3.1-flash-image-preview",
+    { name: "Nano Banana 2 Preview", purpose: "image", retiredReplacement: "gemini-nano-banana-3" },
+  ],
+  [
+    "gemini-3-pro-image-preview",
+    { name: "Nano Banana Pro Preview", purpose: "image", retiredReplacement: "gemini-3-pro-image" },
+  ],
   ["imagen-3.0-generate-002", { name: "Imagen 3", purpose: "image", disabledReason: imagenRetirement }],
   [
     "imagen-3.0-fast-generate-001",
@@ -222,9 +231,13 @@ const mediaModels = new Map<
 ]);
 
 export function mediaCapability(id: string) {
-  const { metadataId, backend, authType } = modelRoute(id);
+  const { metadataId, backend, authType, prefix } = modelRoute(id);
   if (backend === "Copilot") return undefined;
   const capability = mediaModels.get(metadataId);
+  if (capability?.retiredReplacement) {
+    const replacement = prefix ? `${prefix}/${capability.retiredReplacement}` : capability.retiredReplacement;
+    return { ...capability, disabledReason: `Retired by Google. Use ${replacement} if listed.` };
+  }
   if (backend && (capability?.route === "xai" || capability?.route === "openai")) {
     return { ...capability, route: undefined, disabledReason: `Unsupported media execution on ${backend}.` };
   }
