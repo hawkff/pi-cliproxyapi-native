@@ -205,6 +205,22 @@ const mediaModels = new Map<
   ["gemini-3-pro-image", { name: "Nano Banana Pro", purpose: "image", route: "gemini" }],
   ["gemini-3.1-flash-lite-image", { name: "Nano Banana 2 Lite", purpose: "image", route: "gemini" }],
   ["gemini-nano-banana-3", { name: "Nano Banana 3", purpose: "image", route: "gemini" }],
+  [
+    "gemini-3.1-flash-image-preview",
+    {
+      name: "Nano Banana 2 Preview",
+      purpose: "image",
+      disabledReason: "Retired by Google. Choose gemini-nano-banana-3 if available.",
+    },
+  ],
+  [
+    "gemini-3-pro-image-preview",
+    {
+      name: "Nano Banana Pro Preview",
+      purpose: "image",
+      disabledReason: "Retired by Google. Choose gemini-3-pro-image if available.",
+    },
+  ],
   ["imagen-3.0-generate-002", { name: "Imagen 3", purpose: "image", disabledReason: imagenRetirement }],
   [
     "imagen-3.0-fast-generate-001",

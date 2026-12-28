@@ -2,6 +2,16 @@
 
 For releases before 0.3.6, see the [GitHub releases](https://github.com/hawkff/pi-cliproxyapi-native/releases).
 
+## [0.3.21] - 2026-12-28
+
+- `/cli:model` now marks two Gemini image previews as retired if the proxy
+  still lists them. For `gemini-3.1-flash-image-preview`, choose
+  `gemini-nano-banana-3`. For `gemini-3-pro-image-preview`, choose
+  `gemini-3-pro-image`. The extension never switches to a replacement on its own.
+- The extension targets Pi 1.12.0 and CLIProxyAPI 8.1.40.
+- Updated the development lockfile to `semver` 7.8.6 and `ws` 8.23.4 to fix two
+  denial-of-service advisories. The extension doesn't bundle either package.
+
 ## [0.3.20] - 2026-12-22
 
 - The extension targets Pi 1.11.0 and CLIProxyAPI 8.1.36. Pi 1.11.0 adds

@@ -63,6 +63,29 @@ test("auth prefixes preserve hidden, retired and unknown media exclusions", () =
   assert.match(mediaCapability("vertex/gpt-image-1.5")?.disabledReason ?? "", /Unsupported/);
 });
 
+test("retired Gemini previews show replacements but cannot be selected or used for generation", () => {
+  const config = parseConfig({});
+  for (const [preview, replacement] of [
+    ["gemini-3.1-flash-image-preview", "gemini-nano-banana-3"],
+    ["gemini-3-pro-image-preview", "gemini-3-pro-image"],
+  ]) {
+    for (const prefix of ["", "api/", "oauth/", "vertex/", "antigravity/"]) {
+      const id = prefix + preview;
+      const catalog = { data: [{ id }, { id: prefix + replacement }] };
+      const [retired, active] = pickerCatalog(catalog);
+      assert.equal(retired.id, id);
+      assert.equal(retired.supported, false);
+      assert.equal(retired.disabledReason, `Retired by Google. Choose ${replacement} if available.`);
+      assert.equal(active.supported, true);
+      assert.deepEqual(
+        mapMediaCatalog(catalog).map((model) => model.id),
+        [prefix + replacement],
+      );
+      assert.throws(() => resolveMediaModel(config, {}, "image", id), { message: retired.disabledReason });
+    }
+  }
+});
+
 test("auth-prefixed media cannot become chat through metadata aliases", () => {
   const known = builtinCatalog();
   const reference = known.find((model) => model.provider === "openai");
