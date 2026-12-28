@@ -33,7 +33,7 @@ Chat uses Pi's native API adapters and model metadata, with availability from yo
 
 ## Install
 
-The extension targets Pi 1.11.0 and CLIProxyAPI 8.1.36. It runs on Pi 1.7.0 or
+The extension targets Pi 1.12.0 and CLIProxyAPI 8.1.40. It runs on Pi 1.7.0 or
 newer with Node.js 22.19 or newer. Configure your upstream accounts and start
 CLIProxyAPI before connecting Pi. The extension uses Pi's packages and needs
 no compilation.
@@ -41,13 +41,13 @@ no compilation.
 If you installed `pi-cliproxy-native`, remove it before installing the renamed package. Both register the same `cliproxyapi` provider.
 
 ```sh
-pi install npm:pi-cliproxyapi-native@0.3.20
+pi install npm:pi-cliproxyapi-native@0.3.21
 ```
 
 To install from Git, run:
 
 ```sh
-pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.20
+pi install git:github.com/hawkff/pi-cliproxyapi-native@v0.3.21
 ```
 
 For a local checkout, use `pi install /path/to/pi-cliproxyapi-native`. After an
@@ -226,7 +226,15 @@ Your proxy must advertise the exact ID for a model to be available.
 
 Supported media IDs can also use advertised `api/` and `oauth/` credential routes. OpenAI's API has no plain `gpt-image-2.5` or `gpt-image-2.6`, so the picker disables their `api/` routes and points to Sunburst or Flare; subscription routes keep them. Gemini image models also support `vertex/` and `antigravity/` backend routes. Those backend prefixes do not enable OpenAI or xAI media execution; the picker shows those entries as disabled. Other prefixes, nested prefixes, media aliases, unknown media IDs, Google Veo, and non-OpenAI editing are unsupported.
 
-The extension disables these retired Imagen IDs, including their supported prefixed forms:
+Google [retired two Gemini image previews](https://ai.google.dev/gemini-api/docs/deprecations)
+on June 25, 2026. If the proxy still lists them, `/cli:model` shows them as
+disabled. The suggested ID keeps the route prefix, such as `vertex/`.
+Choose a replacement that your proxy offers:
+
+- For `gemini-3.1-flash-image-preview`, use `gemini-nano-banana-3`.
+- For `gemini-3-pro-image-preview`, use `gemini-3-pro-image`.
+
+The extension also disables these retired Imagen IDs:
 
 - `imagen-3.0-generate-002`
 - `imagen-3.0-fast-generate-001`
@@ -234,7 +242,13 @@ The extension disables these retired Imagen IDs, including their supported prefi
 - `imagen-4.0-fast-generate-001`
 - `imagen-4.0-ultra-generate-001`
 
-The picker explains their retirement, and generation rejects them before network access. Saved Imagen defaults become invalid without a fallback. Use an available Nano Banana model instead. This follows Google's [Vertex retirement notice](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/release-notes#March_24_2026) for June 30, 2026; it does not imply that every custom gateway rejects Imagen.
+Google [retired these Imagen IDs on Vertex](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/release-notes#March_24_2026)
+on June 30, 2026. Use an available Nano Banana model instead.
+
+For both Gemini and Imagen, the extension rejects retired IDs before network
+access, including IDs with a supported prefix. If you saved one as a default,
+choose another image model or run `/cli:model clear image`. The extension
+won't choose a replacement for you.
 
 ### Files, status, and limits
 
@@ -377,11 +391,11 @@ non-ASCII characters. A catalog with no usable ID fails as invalid and leaves
 the current list in place. Recognized owners resolve duplicate metadata IDs.
 Ambiguous cross-family matches stay out.
 
-For example, CLIProxyAPI 8.1.27 lists `gpt-6-chat-thinking` and
-`gemini-omni-1.2-flash`. Pi 1.11.0 has no metadata for either, so
+For example, CLIProxyAPI 8.1.40 lists `gpt-6-chat-thinking` and
+`gemini-omni-1.2-flash`. Pi 1.12.0 has no metadata for either, so
 `/cliproxyapi-refresh` reports them as unregistered until you add an alias.
-Pi 1.11.0 includes `claude-opus-5-6` and `claude-sonnet-5-6`, which register
-without one.
+Pi 1.12.0 includes `claude-opus-5-6`, `claude-sonnet-5-6`, and Copilot's
+`gemini-helium`, so those IDs register without an alias.
 
 For GitHub Copilot chat, select the full advertised ID, such as
 `copilot/mai-code-2` or `oauth/copilot/claude-sonnet-5.5`. For entries owned by
@@ -505,9 +519,9 @@ OpenAI images POST `model`, `prompt`, `n`, and supplied controls to `/v1/images/
 
 OpenAI image POSTs use a dedicated HTTP connection. It follows `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` from the environment, where Pi also places its `httpProxy` setting, on Node 22.21+ and 24.5+. Older Node versions connect directly. The connection disables socket timeouts so the ten-minute deadline controls the request, requests identity encoding, and rejects compressed responses.
 
-The OpenAI image implementation follows CLIProxyAPI v8.1.36's
-[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.36/sdk/api/handlers/openai/openai_images_handlers.go)
-and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.36/internal/runtime/executor/codex_openai_images.go),
+The OpenAI image implementation follows CLIProxyAPI v8.1.40's
+[image handler](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.40/sdk/api/handlers/openai/openai_images_handlers.go)
+and [Codex image executor](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.40/internal/runtime/executor/codex_openai_images.go),
 plus the OpenAI
 [generation](https://developers.openai.com/api/reference/resources/images/methods/generate)
 and [editing](https://developers.openai.com/api/reference/resources/images/methods/edit)
